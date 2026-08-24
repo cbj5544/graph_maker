@@ -1,10 +1,10 @@
 @echo off
 set "PYTHONDONTWRITEBYTECODE=1"
-set "GRAPH_MAKER_PYTHON=%~dp0.venv\pythonw.exe"
+set "GRAPH_MAKER_PYTHON=%~dp0.venv\Scripts\pythonw.exe"
 
 if not exist "%GRAPH_MAKER_PYTHON%" (
-    echo Graph Maker Python environment was not found:
-    echo %GRAPH_MAKER_PYTHON%
+    echo Graph Maker is not set up yet.
+    echo Run setup.bat first.
     pause
     exit /b 1
 )
