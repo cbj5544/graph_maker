@@ -3063,7 +3063,7 @@ class GraphMaker(QMainWindow):
         outer_margin_form.addRow("Bottom", self.outer_bottom_margin_spin)
         design_layout.addWidget(outer_margin_group)
 
-        canvas_group = QGroupBox("Calculated output size")
+        canvas_group = QGroupBox("Base size from Design regions")
         canvas_form = QFormLayout(canvas_group)
         self.calculated_canvas_width_label = QLabel("-")
         self.calculated_canvas_height_label = QLabel("-")
@@ -3074,7 +3074,8 @@ class GraphMaker(QMainWindow):
         design_layout.addWidget(canvas_group)
 
         geometry_note = QLabel(
-            "Canvas size is calculated automatically as outer margins + axis regions + Plot area. "
+            "Base size = outer margins + axis regions + Plot area. Total Canvas Size also "
+            "includes visible overflow from legends, labels, and PowerPoint text compensation. "
             "The Plot area keeps its exact physical Width/Height and never shrinks."
         )
         geometry_note.setWordWrap(True)
@@ -3853,11 +3854,11 @@ class GraphMaker(QMainWindow):
                     # PowerPoint applies different SVG conversions to text
                     # and non-text geometry. Correct both during SVG export so
                     # Graph Maker values match the editable PowerPoint shapes.
-                    # The Design-calculated canvas is authoritative: never
-                    # enlarge it silently to contain overflowing artists.
+                    # Plot already reserved the final overflow using the same
+                    # PowerPoint text compensation, so export must keep that
+                    # exact preview/Total Canvas size without growing again.
                     geometry_state = self._capture_figure_geometry()
                     try:
-                        self.apply_design_settings(self.get_design_settings())
                         with scaled_svg_for_powerpoint(self.figure):
                             self.figure.savefig(
                                 str(out), format=fmt, dpi=dpi, transparent=transparent
@@ -4266,6 +4267,81 @@ class GraphMaker(QMainWindow):
         for axis, position in state["positions"]:
             if axis in self.figure.axes:
                 axis.set_position(position)
+
+    def _expand_canvas_to_fit_visible_artists(self, pad_inches=0.04):
+        """Grow overflowing edges while preserving the physical Plot size."""
+        canvas = getattr(self.figure, "canvas", None)
+        if canvas is None:
+            return (0.0, 0.0, 0.0, 0.0)
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        figure_box = self.figure.bbox
+        boxes = []
+        for axis in self.figure.axes:
+            if not axis.get_visible():
+                continue
+            try:
+                box = axis.get_tightbbox(renderer, call_axes_locator=True)
+                if box is not None:
+                    boxes.append(box)
+            except Exception:
+                pass
+            legend = axis.get_legend()
+            if legend is not None and legend.get_visible():
+                try:
+                    boxes.append(legend.get_window_extent(renderer))
+                except Exception:
+                    pass
+        for artist in getattr(self.figure, "texts", []):
+            if artist.get_visible():
+                try:
+                    boxes.append(artist.get_window_extent(renderer))
+                except Exception:
+                    pass
+        if not boxes:
+            return (0.0, 0.0, 0.0, 0.0)
+
+        content_box = mpl.transforms.Bbox.union(boxes)
+        dpi = float(self.figure.dpi)
+        pad_px = max(0.0, float(pad_inches)) * dpi
+        tolerance_px = 0.5
+        raw = (
+            figure_box.x0 - content_box.x0 + pad_px
+            if content_box.x0 < figure_box.x0 - tolerance_px else 0.0,
+            content_box.x1 - figure_box.x1 + pad_px
+            if content_box.x1 > figure_box.x1 + tolerance_px else 0.0,
+            figure_box.y0 - content_box.y0 + pad_px
+            if content_box.y0 < figure_box.y0 - tolerance_px else 0.0,
+            content_box.y1 - figure_box.y1 + pad_px
+            if content_box.y1 > figure_box.y1 + tolerance_px else 0.0,
+        )
+        additions = tuple(max(0.0, value) / dpi for value in raw)
+        add_left, add_right, add_bottom, add_top = additions
+        if not any(value > 0.0 for value in additions):
+            return additions
+
+        old_width, old_height = map(float, self.figure.get_size_inches())
+        new_width = old_width + add_left + add_right
+        new_height = old_height + add_bottom + add_top
+        physical_positions = []
+        for axis in self.figure.axes:
+            position = axis.get_position()
+            physical_positions.append((
+                axis,
+                position.x0 * old_width,
+                position.y0 * old_height,
+                position.width * old_width,
+                position.height * old_height,
+            ))
+        self.figure.set_size_inches(new_width, new_height, forward=False)
+        for axis, x0, y0, width, height in physical_positions:
+            axis.set_position([
+                (x0 + add_left) / new_width,
+                (y0 + add_bottom) / new_height,
+                width / new_width,
+                height / new_height,
+            ])
+        return additions
 
     # =========================================================================
     # 파일 선택
@@ -7770,14 +7846,10 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
                 painter.drawRect(QtCore.QRectF(x, y, width, height))
 
     def _draw_canvas_size_summary(self, painter, geometry):
-        """Show the current Design-calculated canvas size in the editor only."""
+        """Show the final rendered/export size including visible overflow."""
         try:
-            width_cm = float(
-                geometry.get("calculated_canvas_width_cm", geometry["canvas_width_cm"])
-            )
-            height_cm = float(
-                geometry.get("calculated_canvas_height_cm", geometry["canvas_height_cm"])
-            )
+            width_cm = float(geometry["canvas_width_cm"])
+            height_cm = float(geometry["canvas_height_cm"])
         except Exception:
             return
 
@@ -11647,8 +11719,11 @@ class LineBarGraphMaker(base.GraphMaker):
             self._apply_tick_master_visibility()
             self._restore_axis_labels_after_postprocess()
             self._keep_axis_labels_inside_canvas()
-            # Design defines an exact physical canvas. Artists that exceed
-            # their reserved regions must not change the export dimensions.
+            # Measure with the same text compensation used by editable SVGs.
+            # The resulting Figure size is therefore the final canvas shown
+            # in the preview and written to SVG/PowerPoint.
+            with scaled_svg_for_powerpoint(self.figure):
+                self._expand_canvas_to_fit_visible_artists()
             self.canvas.draw()
             counts = defaultdict(int)
             for item in selected:
@@ -13308,6 +13383,10 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             count = self._draw_extended_areas()
             self._restore_axis_labels_after_postprocess()
             self._keep_axis_labels_inside_canvas()
+            # Extended elements are added after the base plot pass, so include
+            # any overflow they introduce in the same final-size calculation.
+            with scaled_svg_for_powerpoint(self.figure):
+                self._expand_canvas_to_fit_visible_artists()
             # Plot is manual: render only after the explicit Plot action.
             self.canvas.draw()
             if count:
