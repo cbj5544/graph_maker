@@ -1,6 +1,6 @@
 @echo off
 set "PYTHONDONTWRITEBYTECODE=1"
-set "GRAPH_MAKER_PYTHON=C:\Users\korea1\anaconda3\envs\graph_tool\pythonw.exe"
+set "GRAPH_MAKER_PYTHON=%~dp0.venv\pythonw.exe"
 
 if not exist "%GRAPH_MAKER_PYTHON%" (
     echo Graph Maker Python environment was not found:
