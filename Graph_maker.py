@@ -3853,11 +3853,12 @@ class GraphMaker(QMainWindow):
                     # PowerPoint applies different SVG conversions to text
                     # and non-text geometry. Correct both during SVG export so
                     # Graph Maker values match the editable PowerPoint shapes.
+                    # The Design-calculated canvas is authoritative: never
+                    # enlarge it silently to contain overflowing artists.
                     geometry_state = self._capture_figure_geometry()
                     try:
+                        self.apply_design_settings(self.get_design_settings())
                         with scaled_svg_for_powerpoint(self.figure):
-                            # Re-measure after the PowerPoint text enlargement.
-                            self._expand_canvas_to_fit_visible_artists()
                             self.figure.savefig(
                                 str(out), format=fmt, dpi=dpi, transparent=transparent
                             )
@@ -4265,81 +4266,6 @@ class GraphMaker(QMainWindow):
         for axis, position in state["positions"]:
             if axis in self.figure.axes:
                 axis.set_position(position)
-
-    def _expand_canvas_to_fit_visible_artists(self, pad_inches=0.04):
-        """Grow only overflowing canvas edges, preserving physical Plot size."""
-        canvas = getattr(self.figure, "canvas", None)
-        if canvas is None:
-            return (0.0, 0.0, 0.0, 0.0)
-        canvas.draw()
-        renderer = canvas.get_renderer()
-        figure_box = self.figure.bbox
-        boxes = []
-        for axis in self.figure.axes:
-            if not axis.get_visible():
-                continue
-            try:
-                box = axis.get_tightbbox(renderer, call_axes_locator=True)
-                if box is not None:
-                    boxes.append(box)
-            except Exception:
-                pass
-            legend = axis.get_legend()
-            if legend is not None and legend.get_visible():
-                try:
-                    boxes.append(legend.get_window_extent(renderer))
-                except Exception:
-                    pass
-        for artist in getattr(self.figure, "texts", []):
-            if artist.get_visible():
-                try:
-                    boxes.append(artist.get_window_extent(renderer))
-                except Exception:
-                    pass
-        if not boxes:
-            return (0.0, 0.0, 0.0, 0.0)
-
-        content_box = mpl.transforms.Bbox.union(boxes)
-        dpi = float(self.figure.dpi)
-        pad_px = max(0.0, float(pad_inches)) * dpi
-        tolerance_px = 0.5
-        raw = (
-            figure_box.x0 - content_box.x0 + pad_px
-            if content_box.x0 < figure_box.x0 - tolerance_px else 0.0,
-            content_box.x1 - figure_box.x1 + pad_px
-            if content_box.x1 > figure_box.x1 + tolerance_px else 0.0,
-            figure_box.y0 - content_box.y0 + pad_px
-            if content_box.y0 < figure_box.y0 - tolerance_px else 0.0,
-            content_box.y1 - figure_box.y1 + pad_px
-            if content_box.y1 > figure_box.y1 + tolerance_px else 0.0,
-        )
-        additions = tuple(max(0.0, value) / dpi for value in raw)
-        add_left, add_right, add_bottom, add_top = additions
-        if not any(value > 0.0 for value in additions):
-            return additions
-
-        old_width, old_height = map(float, self.figure.get_size_inches())
-        new_width = old_width + add_left + add_right
-        new_height = old_height + add_bottom + add_top
-        physical_positions = []
-        for axis in self.figure.axes:
-            position = axis.get_position()
-            physical_positions.append((
-                axis,
-                position.x0 * old_width,
-                position.y0 * old_height,
-                position.width * old_width,
-                position.height * old_height,
-            ))
-        self.figure.set_size_inches(new_width, new_height, forward=False)
-        for axis, x0, y0, width, height in physical_positions:
-            axis.set_position([
-                (x0 + add_left) / new_width,
-                (y0 + add_bottom) / new_height,
-                width / new_width,
-                height / new_height,
-            ])
-        return additions
 
     # =========================================================================
     # 파일 선택
@@ -11721,8 +11647,8 @@ class LineBarGraphMaker(base.GraphMaker):
             self._apply_tick_master_visibility()
             self._restore_axis_labels_after_postprocess()
             self._keep_axis_labels_inside_canvas()
-            # Preserve Plot Width/Height and grow only overflowing edges.
-            self._expand_canvas_to_fit_visible_artists()
+            # Design defines an exact physical canvas. Artists that exceed
+            # their reserved regions must not change the export dimensions.
             self.canvas.draw()
             counts = defaultdict(int)
             for item in selected:

@@ -5,4 +5,5 @@ __pycache__/
 .venv_incomplete/
 build/
 dist/
+dist_update/
 *.spec
