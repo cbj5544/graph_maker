@@ -21,6 +21,7 @@ echo Building the portable Graph Maker application...
     --clean ^
     --windowed ^
     --onedir ^
+    --icon "%~dp0assets\GraphMaker.ico" ^
     --name "Graph Maker" ^
     "%~dp0Graph_maker.py"
 if errorlevel 1 goto build_failed
