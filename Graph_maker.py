@@ -11918,6 +11918,16 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         self.area_tabs = new_tabs
         new_tabs.tabBar().hide()
 
+        # One persistent overview replaces the separate Point/Line/Region
+        # list tables. Selecting a row switches only the editor shown below.
+        self.element_summary_table = self._readonly_table(
+            ["Show", "Type", "Details"], minimum_height=220
+        )
+        self.element_summary_table.setMaximumHeight(280)
+        self.element_summary_table.currentCellChanged.connect(
+            self._on_element_summary_row_changed
+        )
+
         if point_page is not None:
             self._point_elements_page = point_page
             for label in point_page.findChildren(QLabel):
@@ -11941,6 +11951,13 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             page = self._build_area_mode_page(mode)
             new_tabs.addTab(page, self.AREA_TAB_LABELS[mode])
 
+        # The individual tables remain as internal selection adapters for the
+        # existing editor logic, but users see only the unified table above.
+        if hasattr(self, "point_table"):
+            self.point_table.hide()
+        for ui in self._area_mode_ui.values():
+            ui["table"].hide()
+
         navigation = QWidget(area_page)
         self.element_navigation_widget = navigation
         navigation_layout = QFormLayout(navigation)
@@ -11952,10 +11969,13 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         navigation_layout.addRow("Definition", self.element_method_combo)
 
         if old_tabs is not None and page_layout.indexOf(old_tabs) >= 0:
+            old_index = page_layout.indexOf(old_tabs)
             page_layout.replaceWidget(old_tabs, new_tabs)
+            page_layout.insertWidget(old_index, self.element_summary_table)
             old_tabs.hide()
             old_tabs.setParent(None)
         else:
+            page_layout.addWidget(self.element_summary_table)
             page_layout.addWidget(new_tabs)
 
         new_tabs.currentChanged.connect(self.on_area_tab_changed)
@@ -12023,17 +12043,16 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
 
     def _place_element_navigation_below_table(self, page_index: int) -> None:
         navigation = getattr(self, "element_navigation_widget", None)
-        if navigation is None:
+        table = getattr(self, "element_summary_table", None)
+        if navigation is None or table is None:
             return
-        if page_index == 0:
-            table = getattr(self, "point_table", None)
-        elif 1 <= page_index <= len(self.AREA_TAB_ORDER):
-            table = self._area_mode_ui[self.AREA_TAB_ORDER[page_index - 1]]["table"]
-        else:
-            table = None
-        if table is None:
-            return
-        target_page = table.parentWidget()
+        target_page = self.settings_stack.widget(
+            next(
+                (i for i in range(self.ribbon_tabs.count())
+                 if self.ribbon_tabs.tabText(i).strip() == "Elements"),
+                -1,
+            )
+        )
         target_layout = target_page.layout() if target_page is not None else None
         if target_layout is None:
             return
@@ -12104,6 +12123,99 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             return
         method = "Coordinate" if self.point_method_combo.currentData() == "coordinate" else "From data"
         self.element_method_combo.setCurrentText(method)
+
+    def _refresh_element_summary_table(self, preferred_key=None) -> None:
+        table = getattr(self, "element_summary_table", None)
+        if table is None:
+            return
+        current = table.item(table.currentRow(), 0) if table.currentRow() >= 0 else None
+        current_key = current.data(Qt.UserRole) if current is not None else None
+        wanted = preferred_key if preferred_key is not None else current_key
+        rows = []
+        for index, setting in enumerate(getattr(self, "point_settings", [])):
+            placement = setting.get(
+                "placement",
+                "coordinate" if setting.get("y") not in (None, "") else "data",
+            )
+            definition = "From data" if placement == "data" else "Coordinate"
+            source = setting.get("source", "")
+            display = self.get_series_display_label(source) if source else ""
+            if placement == "data":
+                position = f"{display}: x={setting.get('x', '')}"
+            else:
+                position = f"({setting.get('x', '')}, {setting.get('y', '')})"
+            details = f"{position} · {setting.get('marker_style', 'Circle')}"
+            rows.append((
+                ("point", index),
+                "On" if setting.get("show", True) else "Off",
+                f"Point - {definition}",
+                details,
+            ))
+        for mode in self.AREA_TAB_ORDER:
+            model_list = self._model_list_for_mode(mode)
+            for model_index in self._mode_model_indices(mode):
+                summary = self._summary_for_item(mode, model_list[model_index])
+                rows.append((
+                    ("area", mode, model_index),
+                    summary[0],
+                    f"{summary[1]} - {summary[2]}",
+                    summary[3],
+                ))
+
+        table.blockSignals(True)
+        active_row = -1
+        try:
+            table.setRowCount(len(rows))
+            selected_row = -1
+            for row, (key, shown, type_text, details) in enumerate(rows):
+                for column, value in enumerate((shown, type_text, details)):
+                    cell = QTableWidgetItem(str(value))
+                    cell.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                    cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                    if column == 0:
+                        cell.setData(Qt.UserRole, key)
+                    table.setItem(row, column, cell)
+                if key == wanted:
+                    selected_row = row
+            if rows:
+                active_row = selected_row if selected_row >= 0 else 0
+                table.setCurrentCell(active_row, 0)
+                table.selectRow(active_row)
+        finally:
+            table.blockSignals(False)
+        if active_row >= 0:
+            self._on_element_summary_row_changed(active_row, 0, -1, -1)
+
+    def _on_element_summary_row_changed(self, row, _column, _old_row, _old_column) -> None:
+        table = getattr(self, "element_summary_table", None)
+        if table is None or row < 0:
+            return
+        cell = table.item(row, 0)
+        key = cell.data(Qt.UserRole) if cell is not None else None
+        if not key:
+            return
+        if key[0] == "point":
+            index = int(key[1])
+            setting = self.point_settings[index]
+            method = "Coordinate" if setting.get("placement") == "coordinate" else "From data"
+            self.element_type_combo.setCurrentText("Point")
+            self.element_method_combo.setCurrentText(method)
+            self.point_table.setCurrentCell(index, 0)
+            self.point_table.selectRow(index)
+            self.load_point_setting(index)
+            return
+
+        mode, model_index = key[1], int(key[2])
+        summary = self._summary_for_item(mode, self._model_list_for_mode(mode)[model_index])
+        self.element_type_combo.setCurrentText(summary[1])
+        self.element_method_combo.setCurrentText(summary[2])
+        ui = self._area_mode_ui[mode]
+        indices = self._mode_model_indices(mode)
+        if model_index in indices:
+            local_row = indices.index(model_index)
+            ui["table"].setCurrentCell(local_row, 0)
+            ui["table"].selectRow(local_row)
+            self._load_area_mode(mode, local_row)
 
     def _build_area_mode_page(self, mode: str):
         page = QtWidgets.QWidget()
@@ -12527,12 +12639,25 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             self._load_area_mode(mode, selected_row)
         else:
             ui["detail_group"].setEnabled(False)
+        preferred = (
+            ("area", mode, select_model_index)
+            if select_model_index is not None else None
+        )
+        self._refresh_element_summary_table(preferred)
 
     def _refresh_all_area_tables(self) -> None:
         if not self._area_mode_ui:
             return
         for mode in self.AREA_TAB_ORDER:
             self._refresh_area_mode_table(mode)
+        self._refresh_element_summary_table()
+
+    def refresh_point_table(self, select_row=None):
+        super().refresh_point_table(select_row)
+        if getattr(self, "_extended_area_ready", False):
+            row = self.point_table.currentRow() if hasattr(self, "point_table") else -1
+            preferred = ("point", row) if row >= 0 else None
+            self._refresh_element_summary_table(preferred)
 
     def refresh_area_line_table(self, select_row=None):
         if not self._extended_area_ready:
