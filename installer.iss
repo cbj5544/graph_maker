@@ -37,6 +37,7 @@ Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 
 [Icons]
 Name: "{autoprograms}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"
+Name: "{autoprograms}\{#AppDisplayName} 제거"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppDisplayName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Registry]
@@ -48,28 +49,3 @@ Root: HKCU; Subkey: "Software\Classes\GraphMaker.Project\shell\open\command"; Va
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{#AppDisplayName} 실행"; Flags: nowait postinstall skipifsilent
-
-[Code]
-function InitializeSetup(): Boolean;
-var
-  InstallPath: String;
-  Uninstaller: String;
-  ResultCode: Integer;
-begin
-  Result := True;
-  if RegQueryStringValue(HKCU, 'Software\Graph Maker', 'InstallPath', InstallPath) then
-  begin
-    Uninstaller := AddBackslash(InstallPath) + 'unins000.exe';
-    if FileExists(Uninstaller) then
-    begin
-      if MsgBox(
-        'Graph Maker Beta 0.1.0이 이미 설치되어 있습니다.' + #13#10 +
-        '설치된 프로그램을 제거하시겠습니까?',
-        mbConfirmation, MB_YESNO) = IDYES then
-      begin
-        Exec(Uninstaller, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
-      end;
-      Result := False;
-    end;
-  end;
-end;
