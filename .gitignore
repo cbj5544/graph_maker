@@ -6,4 +6,6 @@ __pycache__/
 build/
 dist/
 dist_update/
+build_installer/
+dist_installer/
 *.spec

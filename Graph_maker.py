@@ -22,6 +22,12 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
+# Select and import the bundled Qt binding explicitly. Matplotlib's automatic
+# Qt discovery can miss PySide6 inside a frozen PyInstaller application even
+# though the binding DLLs are present.
+os.environ.setdefault("QT_API", "pyside6")
+from PySide6 import QtCore, QtGui, QtWidgets
+
 import pandas as pd
 import numpy as np
 import matplotlib as mpl
@@ -38,7 +44,6 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.ticker import MultipleLocator, AutoMinorLocator, FormatStrFormatter
 from matplotlib import font_manager as mpl_font_manager
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.backends.qt_compat import QtCore, QtGui, QtWidgets
 
 # Matplotlib이 선택한 Qt 바인딩과 동일한 Qt 객체를 사용한다.
 Qt = QtCore.Qt
