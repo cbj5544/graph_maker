@@ -22,13 +22,13 @@ echo Building the portable Graph Maker application...
     --windowed ^
     --onedir ^
     --icon "%~dp0assets\GraphMaker.ico" ^
-    --name "Graph Maker" ^
+    --name "Graph Maker Beta 0.1.0" ^
     "%~dp0Graph_maker.py"
 if errorlevel 1 goto build_failed
 
 echo.
 echo Portable build complete:
-echo %~dp0dist\Graph Maker\Graph Maker.exe
+echo %~dp0dist\Graph Maker Beta 0.1.0\Graph Maker Beta 0.1.0.exe
 pause
 exit /b 0
 

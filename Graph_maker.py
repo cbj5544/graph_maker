@@ -82,6 +82,9 @@ QKeySequence = QtGui.QKeySequence
 mpl.rcParams["svg.fonttype"] = "none"
 
 # Graph Maker defaults used consistently by the UI, preview, and export.
+APP_NAME = "Graph Maker"
+APP_VERSION = "Beta 0.1.0"
+APP_DISPLAY_NAME = f"{APP_NAME} {APP_VERSION}"
 POINTS_PER_CM = 72.0 / 2.54
 CM_PER_POINT = 2.54 / 72.0
 DEFAULT_AXIS_LINE_WIDTH = 1.5
@@ -1601,7 +1604,7 @@ class GraphMaker(QMainWindow):
             app.setStyle(ModernProxyStyle("Fusion"))
         configure_standard_color_palette()
 
-        self.setWindowTitle("Graph Maker")
+        self.setWindowTitle(APP_DISPLAY_NAME)
         self.resize(1380, 820)
 
         self.current_headers = []
@@ -3389,7 +3392,7 @@ class GraphMaker(QMainWindow):
     def _update_project_title(self):
         name = Path(self.project_path).name if self.project_path else "Untitled.cbj"
         star = "*" if self._project_dirty else ""
-        self.setWindowTitle(f"{name}{star} - Graph Maker")
+        self.setWindowTitle(f"{name}{star} - {APP_DISPLAY_NAME}")
         if hasattr(self, "project_file_edit"):
             self.project_file_edit.setText(str(self.project_path) if self.project_path else "")
 
@@ -6612,14 +6615,14 @@ class ProjectLauncher(QDialog):
         super().__init__(parent)
         self.mode = None
         self.project_path = None
-        self.setWindowTitle("Graph Maker")
+        self.setWindowTitle(APP_DISPLAY_NAME)
         self.resize(520, 430)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(12)
 
-        title = QLabel("Graph Maker")
+        title = QLabel(APP_DISPLAY_NAME)
         title.setAlignment(Qt.AlignCenter)
         title.setStyleSheet("font-size: 24px; font-weight: 700;")
         layout.addWidget(title)
@@ -7962,7 +7965,7 @@ class LineBarGraphMaker(base.GraphMaker):
         self._preview_geometry_snapshot: dict[str, Any] | None = None
 
         super().__init__()
-        self.setWindowTitle("Graph Maker v2 - Y1/Y2 Bar Grouped")
+        self.setWindowTitle(APP_DISPLAY_NAME)
 
         self._install_fit_to_window_preview()
         self._build_preview_guide_controls()
@@ -11817,7 +11820,7 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         self._pending_extended_area_lines: list[dict[str, Any]] = []
         self._pending_extended_area_regions: list[dict[str, Any]] = []
         super().__init__()
-        self.setWindowTitle("Graph Maker - Series and Elements")
+        self.setWindowTitle(APP_DISPLAY_NAME)
         self._install_extended_area_editor()
         self._extended_area_ready = True
         self._migrate_area_models()

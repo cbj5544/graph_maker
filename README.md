@@ -1,10 +1,10 @@
-# Graph Maker
+# Graph Maker Beta 0.1.0
 
 Graph Maker는 논문 및 발표 자료에 사용할 그래프를 제작하고, PowerPoint에서 편집 가능한 SVG 형식으로 내보내기 위한 Windows 프로그램입니다.
 
 ## 어떤 파일을 사용해야 하나요?
 
-- 프로그램만 사용하려는 경우: `Graph Maker Portable.zip`의 압축을 푼 뒤 `Graph Maker.exe`를 실행합니다. Python 설치가 필요하지 않습니다.
+- 프로그램만 사용하려는 경우: `Graph Maker Beta 0.1.0 Portable.zip`의 압축을 푼 뒤 `Graph Maker Beta 0.1.0.exe`를 실행합니다. Python 설치가 필요하지 않습니다.
 - 소스 코드를 수정하거나 새 EXE를 만들려는 경우: 이 저장소를 내려받고 아래의 개발환경 구축 절차를 따릅니다.
 
 ## 개발환경 구축
@@ -58,12 +58,12 @@ GitHub에서 저장소를 Clone하거나 프로젝트 폴더 전체를 복사합
 빌드 도구인 PyInstaller가 자동으로 설치되고 다음 위치에 포터블 프로그램이 생성됩니다.
 
 ```text
-dist\Graph Maker\Graph Maker.exe
+dist\Graph Maker Beta 0.1.0\Graph Maker Beta 0.1.0.exe
 ```
 
-`Graph Maker.exe` 옆의 `_internal` 폴더도 실행에 필요합니다. EXE만 따로 이동하지 말고 `Graph Maker` 폴더 전체를 배포해야 합니다.
+`Graph Maker Beta 0.1.0.exe` 옆의 `_internal` 폴더도 실행에 필요합니다. EXE만 따로 이동하지 말고 `Graph Maker Beta 0.1.0` 폴더 전체를 배포해야 합니다.
 
-다른 사람에게 전달할 때는 `dist\Graph Maker` 폴더 전체를 ZIP으로 압축하는 것을 권장합니다. 사용자는 압축을 완전히 푼 뒤 `Graph Maker.exe`를 실행하면 됩니다.
+다른 사람에게 전달할 때는 `dist\Graph Maker Beta 0.1.0` 폴더 전체를 ZIP으로 압축하는 것을 권장합니다. 사용자는 압축을 완전히 푼 뒤 `Graph Maker Beta 0.1.0.exe`를 실행하면 됩니다.
 
 ## 주요 파일과 폴더
 
@@ -98,5 +98,4 @@ git push
 - Python을 찾을 수 없다는 메시지가 나타나면 Python 3.11 이상이 설치되었는지 확인하고 `setup.bat`을 다시 실행합니다.
 - 필수 패키지 설치에 실패하면 인터넷 연결을 확인한 뒤 `setup.bat`을 다시 실행합니다.
 - `run_graph_maker.bat` 실행 시 환경이 없다는 메시지가 나타나면 먼저 `setup.bat`을 실행합니다.
-- EXE가 실행되지 않으면 `Graph Maker.exe`와 `_internal` 폴더가 같은 `Graph Maker` 폴더 안에 있는지 확인합니다.
-
+- EXE가 실행되지 않으면 `Graph Maker Beta 0.1.0.exe`와 `_internal` 폴더가 같은 `Graph Maker Beta 0.1.0` 폴더 안에 있는지 확인합니다.
