@@ -94,7 +94,9 @@ graph_maker/
 
 ## GitHub에 변경사항 저장
 
-저장소를 `git clone`으로 내려받고 GitHub 접근 권한이 있는 경우 다음 명령으로 변경사항을 저장할 수 있습니다.
+저장소를 `git clone`으로 내려받고 GitHub 접근 권한이 있는 경우 `git_upload.bat`을 더블클릭하면 변경사항 확인, 커밋, `origin/main` 동기화, 업로드를 순서대로 진행합니다.
+
+명령줄에서 직접 저장하려면 다음 명령을 사용합니다.
 
 ```powershell
 git add .

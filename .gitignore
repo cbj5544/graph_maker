@@ -3,9 +3,49 @@ __pycache__/
 *.pyo
 .venv/
 .venv_incomplete/
+venv/
+env/
+.env
+.env.*
 build/
 dist/
 dist_update/
 build_installer/
 dist_installer/
+build_release/
+dist_release/
+dist_debug/
 *.spec
+
+# Python/test/tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime logs and temporary files
+*.log
+*.tmp
+*.temp
+~$*
+
+# User projects, imported data, and exported graphs at the project root
+/*.cbj
+/*.xlsx
+/*.xls
+/*.csv
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.gif
+/*.svg
+/*.pdf
+
+# IDE and operating-system settings
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
