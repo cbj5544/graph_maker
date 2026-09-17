@@ -119,6 +119,32 @@ MATPLOTLIB_TAB10_COLORS = [
     "#BCBD22",  # tab:olive
     "#17BECF",  # tab:cyan
 ]
+
+# Matplotlib sequential palettes exposed in the color editor.  The first
+# entries cover the familiar "Blues / Reds" workflow, while the remaining
+# palettes provide useful publication-friendly alternatives.
+SEQUENTIAL_COLOR_PALETTES = [
+    "Blues", "Reds", "Greens", "Oranges", "Purples", "Greys",
+    "YlGn", "YlOrBr", "BuPu", "PuRd", "GnBu", "YlGnBu",
+    "viridis", "plasma", "cividis",
+]
+SEQUENTIAL_PALETTE_LABELS = {
+    "Blues": "파랑 (Blues)",
+    "Reds": "빨강 (Reds)",
+    "Greens": "초록 (Greens)",
+    "Oranges": "주황 (Oranges)",
+    "Purples": "보라 (Purples)",
+    "Greys": "회색 (Greys)",
+    "YlGn": "노랑 → 초록 (YlGn)",
+    "YlOrBr": "노랑 → 주황 → 갈색 (YlOrBr)",
+    "BuPu": "파랑 → 보라 (BuPu)",
+    "PuRd": "보라 → 빨강 (PuRd)",
+    "GnBu": "초록 → 파랑 (GnBu)",
+    "YlGnBu": "노랑 → 초록 → 파랑 (YlGnBu)",
+    "viridis": "보라 → 초록 → 노랑 (Viridis)",
+    "plasma": "보라 → 빨강 → 노랑 (Plasma)",
+    "cividis": "남색 → 회색 → 노랑 (Cividis)",
+}
 QCOLOR_DIALOG_READING_ORDER = [
     column * 6 + row
     for row in range(6)
@@ -132,6 +158,40 @@ def configure_standard_color_palette():
         QCOLOR_DIALOG_READING_ORDER, MATPLOTLIB_TAB10_COLORS
     ):
         QColorDialog.setStandardColor(palette_index, QtGui.QColor(color_hex))
+
+
+def sequential_palette_color(palette_name, position_percent):
+    """Return a #RRGGBB color at an exact position in a Matplotlib palette."""
+    name = palette_name if palette_name in SEQUENTIAL_COLOR_PALETTES else "Blues"
+    position = min(100.0, max(0.0, float(position_percent))) / 100.0
+    return mpl.colors.to_hex(mpl.colormaps[name](position), keep_alpha=False)
+
+
+def populate_sequential_palette_combo(combo):
+    """Fill a combo box with readable palette names and visual color strips."""
+    combo.setIconSize(QtCore.QSize(112, 16))
+    for palette_name in SEQUENTIAL_COLOR_PALETTES:
+        pixmap = QtGui.QPixmap(112, 16)
+        painter = QtGui.QPainter(pixmap)
+        cmap = mpl.colormaps[palette_name]
+        for x in range(pixmap.width()):
+            color = mpl.colors.to_hex(
+                cmap(x / max(1, pixmap.width() - 1)), keep_alpha=False
+            )
+            painter.setPen(QtGui.QColor(color))
+            painter.drawLine(x, 0, x, pixmap.height() - 1)
+        painter.end()
+        combo.addItem(
+            QtGui.QIcon(pixmap),
+            SEQUENTIAL_PALETTE_LABELS.get(palette_name, palette_name),
+            palette_name,
+        )
+
+
+def selected_sequential_palette(combo):
+    """Return the Matplotlib palette key stored behind a readable combo label."""
+    value = combo.currentData()
+    return str(value) if value in SEQUENTIAL_COLOR_PALETTES else "Blues"
 
 
 class ModernProxyStyle(QtWidgets.QProxyStyle):
@@ -550,7 +610,7 @@ class GradientColorDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setModal(True)
-        self.resize(500, 500)
+        self.resize(540, 620)
 
         spec = dict(spec or {})
         self.directions = list(directions or LINE_GRADIENT_DIRECTIONS)
@@ -588,6 +648,38 @@ class GradientColorDialog(QtWidgets.QDialog):
         form.addRow("Solid color", self.solid_btn)
         form.addRow("Direction", self.direction_combo)
         root.addLayout(form)
+
+        palette_group = QGroupBox("Color palette")
+        palette_form = QFormLayout(palette_group)
+        self.palette_combo = QComboBox()
+        populate_sequential_palette_combo(self.palette_combo)
+        self.palette_position_spin = QDoubleSpinBox()
+        self.palette_position_spin.setRange(0.0, 100.0)
+        self.palette_position_spin.setDecimals(1)
+        self.palette_position_spin.setSingleStep(5.0)
+        self.palette_position_spin.setSuffix(" %")
+        self.palette_position_spin.setValue(80.0)
+        palette_position_widget = QWidget()
+        palette_position_layout = QHBoxLayout(palette_position_widget)
+        palette_position_layout.setContentsMargins(0, 0, 0, 0)
+        palette_position_layout.setSpacing(6)
+        palette_position_layout.addWidget(self.palette_position_spin, 1)
+        self.palette_swatch = QLabel()
+        self.palette_swatch.setFixedSize(56, 28)
+        self.palette_swatch.setFrameShape(QFrame.Box)
+        palette_position_layout.addWidget(self.palette_swatch)
+        self.use_palette_color_btn = QPushButton("Use as solid color")
+        self.use_palette_gradient_btn = QPushButton("Use full palette as gradient")
+        palette_buttons = QWidget()
+        palette_buttons_layout = QHBoxLayout(palette_buttons)
+        palette_buttons_layout.setContentsMargins(0, 0, 0, 0)
+        palette_buttons_layout.setSpacing(6)
+        palette_buttons_layout.addWidget(self.use_palette_color_btn)
+        palette_buttons_layout.addWidget(self.use_palette_gradient_btn)
+        palette_form.addRow("Palette", self.palette_combo)
+        palette_form.addRow("Position", palette_position_widget)
+        palette_form.addRow("", palette_buttons)
+        root.addWidget(palette_group)
 
         stops_group = QGroupBox("Gradient stops")
         stops_layout = QVBoxLayout(stops_group)
@@ -628,6 +720,10 @@ class GradientColorDialog(QtWidgets.QDialog):
         self.solid_radio.toggled.connect(self._update_states)
         self.gradient_radio.toggled.connect(self._update_states)
         self.direction_combo.currentTextChanged.connect(self._update_preview)
+        self.palette_combo.currentTextChanged.connect(self._update_palette_swatch)
+        self.palette_position_spin.valueChanged.connect(self._update_palette_swatch)
+        self.use_palette_color_btn.clicked.connect(self._use_palette_color)
+        self.use_palette_gradient_btn.clicked.connect(self._use_palette_gradient)
 
         self._rebuild_stop_table()
         if spec.get("mode") == "gradient":
@@ -635,6 +731,7 @@ class GradientColorDialog(QtWidgets.QDialog):
         else:
             self.solid_radio.setChecked(True)
         self._update_solid_button()
+        self._update_palette_swatch()
         self._update_states()
 
     @staticmethod
@@ -668,6 +765,37 @@ class GradientColorDialog(QtWidgets.QDialog):
             return
         self.stops[index]["color"] = color.name()
         self._rebuild_stop_table(select_row=index)
+
+    def _palette_color(self):
+        return sequential_palette_color(
+            selected_sequential_palette(self.palette_combo),
+            self.palette_position_spin.value(),
+        )
+
+    def _update_palette_swatch(self, *_args):
+        color = self._palette_color()
+        palette_name = selected_sequential_palette(self.palette_combo)
+        self.palette_swatch.setToolTip(
+            f"{SEQUENTIAL_PALETTE_LABELS.get(palette_name, palette_name)} "
+            f"{self.palette_position_spin.value():g}%: {color.upper()}"
+        )
+        self.palette_swatch.setStyleSheet(
+            f"QLabel {{ background-color: {color}; border: 1px solid #777; }}"
+        )
+
+    def _use_palette_color(self):
+        self.solid_color = self._palette_color()
+        self.solid_radio.setChecked(True)
+        self._update_solid_button()
+
+    def _use_palette_gradient(self):
+        palette = selected_sequential_palette(self.palette_combo)
+        self.stops = [
+            {"position": position, "color": sequential_palette_color(palette, position)}
+            for position in (0.0, 25.0, 50.0, 75.0, 100.0)
+        ]
+        self.gradient_radio.setChecked(True)
+        self._rebuild_stop_table()
 
     def _set_stop_position(self, index, value):
         if 0 <= index < len(self.stops):
@@ -784,6 +912,104 @@ class GradientColorDialog(QtWidgets.QDialog):
             ],
             "direction": self.direction_combo.currentText(),
         }
+
+
+class SeriesPaletteDialog(QtWidgets.QDialog):
+    """Assign ordered shades from one sequential palette to multiple series."""
+
+    def __init__(self, series_labels, parent=None):
+        super().__init__(parent)
+        self.series_labels = list(series_labels)
+        self.setWindowTitle("Apply palette to series")
+        self.setModal(True)
+        self.resize(500, 430)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        explanation = QLabel(
+            "선택된 데이터 순서대로 같은 색상 계열의 밝은색에서 어두운색을 배정합니다."
+        )
+        explanation.setWordWrap(True)
+        root.addWidget(explanation)
+
+        form = QFormLayout()
+        self.palette_combo = QComboBox()
+        populate_sequential_palette_combo(self.palette_combo)
+        self.start_spin = QDoubleSpinBox()
+        self.start_spin.setRange(0.0, 100.0)
+        self.start_spin.setDecimals(1)
+        self.start_spin.setSingleStep(5.0)
+        self.start_spin.setSuffix(" %")
+        self.start_spin.setValue(30.0)
+        self.end_spin = QDoubleSpinBox()
+        self.end_spin.setRange(0.0, 100.0)
+        self.end_spin.setDecimals(1)
+        self.end_spin.setSingleStep(5.0)
+        self.end_spin.setSuffix(" %")
+        self.end_spin.setValue(90.0)
+        self.reverse_check = QtWidgets.QCheckBox("Reverse series order")
+        form.addRow("Palette", self.palette_combo)
+        form.addRow("First series", self.start_spin)
+        form.addRow("Last series", self.end_spin)
+        form.addRow("", self.reverse_check)
+        root.addLayout(form)
+
+        self.preview_table = QTableWidget()
+        self.preview_table.setColumnCount(3)
+        self.preview_table.setHorizontalHeaderLabels(["Series", "Position", "Color"])
+        self.preview_table.verticalHeader().setVisible(False)
+        self.preview_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.preview_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.preview_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.preview_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        root.addWidget(self.preview_table, 1)
+
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+        self.palette_combo.currentTextChanged.connect(self._update_preview)
+        self.start_spin.valueChanged.connect(self._update_preview)
+        self.end_spin.valueChanged.connect(self._update_preview)
+        self.reverse_check.toggled.connect(self._update_preview)
+        self._update_preview()
+
+    def positions(self):
+        count = len(self.series_labels)
+        if count <= 1:
+            values = [float(self.end_spin.value())]
+        else:
+            values = np.linspace(float(self.start_spin.value()), float(self.end_spin.value()), count).tolist()
+        if self.reverse_check.isChecked():
+            values.reverse()
+        return values
+
+    def colors(self):
+        palette = selected_sequential_palette(self.palette_combo)
+        return [sequential_palette_color(palette, value) for value in self.positions()]
+
+    def _update_preview(self, *_args):
+        positions = self.positions()
+        colors = self.colors()
+        self.preview_table.setRowCount(len(self.series_labels))
+        for row, (label, position, color) in enumerate(zip(self.series_labels, positions, colors)):
+            self.preview_table.setItem(row, 0, QTableWidgetItem(str(label)))
+            position_item = QTableWidgetItem(f"{position:.1f}%")
+            position_item.setTextAlignment(Qt.AlignCenter)
+            self.preview_table.setItem(row, 1, position_item)
+            color_item = QTableWidgetItem(color.upper())
+            color_item.setBackground(QtGui.QColor(color))
+            luminance = sum(component * weight for component, weight in zip(
+                QtGui.QColor(color).getRgb()[:3], (0.299, 0.587, 0.114)
+            ))
+            color_item.setForeground(QtGui.QColor("#000000" if luminance >= 150 else "#FFFFFF"))
+            self.preview_table.setItem(row, 2, color_item)
 
 
 # =============================================================================
@@ -1444,11 +1670,14 @@ def draw_graph(
 
     # Labels / limits
     ax.set_title(graph_title, pad=float(text_spacing.get("title", DEFAULT_TEXT_SPACING)))
-    label_pad = float(text_spacing.get("axis_label", DEFAULT_TEXT_SPACING))
-    ax.set_xlabel(x_axis_label, labelpad=label_pad)
-    ax.set_ylabel(y_axis_label, labelpad=label_pad)
+    fallback_label_pad = float(text_spacing.get("axis_label", DEFAULT_TEXT_SPACING))
+    x_label_pad = float(text_spacing.get("x_axis_label", fallback_label_pad))
+    y_label_pad = float(text_spacing.get("y_axis_label", fallback_label_pad))
+    y2_label_pad = float(text_spacing.get("y2_axis_label", fallback_label_pad))
+    ax.set_xlabel(x_axis_label, labelpad=x_label_pad)
+    ax.set_ylabel(y_axis_label, labelpad=y_label_pad)
     if ax2 is not None:
-        ax2.set_ylabel(y2_axis_label, labelpad=label_pad)
+        ax2.set_ylabel(y2_axis_label, labelpad=y2_label_pad)
 
     cx0, cx1 = ax.get_xlim()
     cy0, cy1 = ax.get_ylim()
@@ -1510,12 +1739,16 @@ def draw_graph(
         ax.xaxis.set_ticks_position("bottom")
         ax.xaxis.set_label_position("bottom")
 
-    tick_pad = float(text_spacing.get("tick", DEFAULT_TEXT_SPACING))
+    fallback_tick_pad = float(text_spacing.get("tick", DEFAULT_TEXT_SPACING))
+    x_tick_pad = float(text_spacing.get("x_tick", fallback_tick_pad))
+    y_tick_pad = float(text_spacing.get("y_tick", fallback_tick_pad))
+    y2_tick_pad = float(text_spacing.get("y2_tick", fallback_tick_pad))
     axes_for_ticks = [ax] + ([ax2] if ax2 is not None else [])
     if tick_mode == "Custom" and tick_width is not None and tick_length is not None:
-        ax.tick_params(axis="both", which="major", width=tick_width, length=tick_length, pad=tick_pad)
+        ax.tick_params(axis="x", which="major", width=tick_width, length=tick_length, pad=x_tick_pad)
+        ax.tick_params(axis="y", which="major", width=tick_width, length=tick_length, pad=y_tick_pad)
         if ax2 is not None:
-            ax2.tick_params(axis="y", which="major", width=tick_width, length=tick_length, pad=tick_pad)
+            ax2.tick_params(axis="y", which="major", width=tick_width, length=tick_length, pad=y2_tick_pad)
         if minor_ticks_on:
             ax.tick_params(axis="both", which="minor", width=tick_width, length=max(0.0, tick_length * 0.5))
             if ax2 is not None:
@@ -1530,16 +1763,16 @@ def draw_graph(
         default_y_major_length = DEFAULT_TICK_LENGTH
         ax.tick_params(
             axis="x", which="major", width=default_x_major_width,
-            length=default_x_major_length, pad=tick_pad,
+            length=default_x_major_length, pad=x_tick_pad,
         )
         ax.tick_params(
             axis="y", which="major", width=default_y_major_width,
-            length=default_y_major_length, pad=tick_pad,
+            length=default_y_major_length, pad=y_tick_pad,
         )
         if ax2 is not None:
             ax2.tick_params(
                 axis="y", which="major", width=default_y_major_width,
-                length=default_y_major_length, pad=tick_pad,
+                length=default_y_major_length, pad=y2_tick_pad,
             )
         if minor_ticks_on:
             default_x_minor_width = DEFAULT_TICK_WIDTH
@@ -2698,6 +2931,12 @@ class GraphMaker(QMainWindow):
         color_layout.addWidget(self.line_color_button, 1)
         color_layout.addWidget(self.line_color_auto_button)
 
+        self.line_series_palette_button = QPushButton("Apply palette to all series...")
+        self.line_series_palette_button.setToolTip(
+            "Apply progressively darker or lighter shades from one palette to all selected data series."
+        )
+        self.line_series_palette_button.clicked.connect(self.apply_palette_to_line_series)
+
         self.line_width_spin = QDoubleSpinBox()
         self.line_width_spin.setRange(0.1, 20.0)
         self.line_width_spin.setDecimals(2)
@@ -2835,6 +3074,7 @@ class GraphMaker(QMainWindow):
         color_stroke_group = QGroupBox("Color & Stroke")
         color_stroke_form = QFormLayout(color_stroke_group)
         color_stroke_form.addRow("Line color", color_widget)
+        color_stroke_form.addRow("Series colors", self.line_series_palette_button)
         color_stroke_form.addRow("Marker stroke width", self.line_marker_edge_width_spin)
         color_stroke_form.addRow("Marker stroke color", line_marker_edge_widget)
         color_stroke_form.addRow("Marker face / gradient", line_marker_face_widget)
@@ -3022,28 +3262,28 @@ class GraphMaker(QMainWindow):
         self.x_region_group = QGroupBox("Horizontal axis (X)")
         x_region_form = QFormLayout(self.x_region_group)
         self.x_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
-        self.x_values_region_spin = make_cm_spin(1.20, 0.0, 20.0, 0.05)
-        self.x_label_region_spin = make_cm_spin(1.20, 0.0, 20.0, 0.05)
-        x_region_form.addRow("Tick-label space", self.x_values_region_spin)
-        x_region_form.addRow("Axis-label space", self.x_label_region_spin)
+        self.x_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        self.x_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        x_region_form.addRow("Tick-label gap", self.x_values_region_spin)
+        x_region_form.addRow("Axis-label gap", self.x_label_region_spin)
         design_layout.addWidget(self.x_region_group)
 
         self.y_region_group = QGroupBox("Primary vertical axis (Y1)")
         y_region_form = QFormLayout(self.y_region_group)
         self.y_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
-        self.y_values_region_spin = make_cm_spin(1.60, 0.0, 20.0, 0.05)
-        self.y_label_region_spin = make_cm_spin(1.20, 0.0, 20.0, 0.05)
-        y_region_form.addRow("Tick-label space", self.y_values_region_spin)
-        y_region_form.addRow("Axis-label space", self.y_label_region_spin)
+        self.y_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        self.y_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        y_region_form.addRow("Tick-label gap", self.y_values_region_spin)
+        y_region_form.addRow("Axis-label gap", self.y_label_region_spin)
         design_layout.addWidget(self.y_region_group)
 
         self.y2_region_group = QGroupBox("Secondary vertical axis (Y2)")
         y2_region_form = QFormLayout(self.y2_region_group)
         self.y2_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
-        self.y2_values_region_spin = make_cm_spin(1.60, 0.0, 20.0, 0.05)
-        self.y2_label_region_spin = make_cm_spin(1.20, 0.0, 20.0, 0.05)
-        y2_region_form.addRow("Tick-label space", self.y2_values_region_spin)
-        y2_region_form.addRow("Axis-label space", self.y2_label_region_spin)
+        self.y2_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        self.y2_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        y2_region_form.addRow("Tick-label gap", self.y2_values_region_spin)
+        y2_region_form.addRow("Axis-label gap", self.y2_label_region_spin)
         design_layout.addWidget(self.y2_region_group)
 
         top_group = QGroupBox("Title area")
@@ -3135,7 +3375,7 @@ class GraphMaker(QMainWindow):
         # ---------------------------------------------------------------------
         # Text spacing (points)
         # ---------------------------------------------------------------------
-        spacing_group = QGroupBox("Element spacing")
+        spacing_group = QGroupBox("Title spacing")
         spacing_form = QFormLayout(spacing_group)
         self.title_spacing_spin = QDoubleSpinBox(); self.title_spacing_spin.setRange(0,100); self.title_spacing_spin.setDecimals(1); self.title_spacing_spin.setValue(DEFAULT_TEXT_SPACING); self.title_spacing_spin.setSuffix(" pt")
         self.axis_label_spacing_spin = QDoubleSpinBox(); self.axis_label_spacing_spin.setRange(0,100); self.axis_label_spacing_spin.setDecimals(1); self.axis_label_spacing_spin.setValue(DEFAULT_AXIS_ELEMENT_SPACING); self.axis_label_spacing_spin.setSuffix(" pt")
@@ -3157,8 +3397,6 @@ class GraphMaker(QMainWindow):
         self.axis_label_spacing_reset_button = QPushButton()
         self.tick_label_spacing_reset_button = QPushButton()
         spacing_form.addRow("Title to plot", make_spacing_row(self.title_spacing_spin, self.reset_title_spacing))
-        spacing_form.addRow("Axis label to tick labels", make_spacing_row(self.axis_label_spacing_spin, self.reset_axis_label_spacing))
-        spacing_form.addRow("Tick labels to axis", make_spacing_row(self.tick_label_spacing_spin, self.reset_tick_label_spacing))
         design_layout.addWidget(spacing_group)
 
         # Exact region geometry replaces Auto / Tight / Custom margins.
@@ -3448,7 +3686,12 @@ class GraphMaker(QMainWindow):
                 elif isinstance(widget, QTabWidget):
                     state[name] = {"type": "tabwidget", "value": int(widget.currentIndex())}
                 elif isinstance(widget, QTabBar):
-                    state[name] = {"type": "tabbar", "value": int(widget.currentIndex())}
+                    index = int(widget.currentIndex())
+                    state[name] = {
+                        "type": "tabbar",
+                        "value": index,
+                        "text": widget.tabText(index) if 0 <= index < widget.count() else "",
+                    }
             except Exception:
                 continue
         return state
@@ -3478,6 +3721,13 @@ class GraphMaker(QMainWindow):
                     widget.setChecked(bool(value))
                 elif isinstance(widget, (QTabWidget, QTabBar)):
                     index = int(value)
+                    if isinstance(widget, QTabBar):
+                        saved_text = str(info.get("text", "")).strip()
+                        if saved_text:
+                            for candidate in range(widget.count()):
+                                if widget.tabText(candidate).strip() == saved_text:
+                                    index = candidate
+                                    break
                     if 0 <= index < widget.count():
                         widget.setCurrentIndex(index)
                 widget.blockSignals(old)
@@ -3486,6 +3736,13 @@ class GraphMaker(QMainWindow):
                     widget.blockSignals(False)
                 except Exception:
                     pass
+
+        ribbon = getattr(self, "ribbon_tabs", None)
+        stack = getattr(self, "settings_stack", None)
+        if isinstance(ribbon, QTabBar) and isinstance(stack, QStackedWidget):
+            index = int(ribbon.currentIndex())
+            if 0 <= index < stack.count():
+                stack.setCurrentIndex(index)
 
     def _capture_y_table_state(self):
         rows = []
@@ -4059,12 +4316,12 @@ class GraphMaker(QMainWindow):
             "plot_area_width_spin": 20.0,
             "plot_area_height_spin": 15.0,
             "tick_length_spin": DEFAULT_TICK_LENGTH_CM,
-            "x_values_region_spin": 1.20,
-            "x_label_region_spin": 1.20,
-            "y_values_region_spin": 1.60,
-            "y_label_region_spin": 1.20,
-            "y2_values_region_spin": 1.60,
-            "y2_label_region_spin": 1.20,
+            "x_values_region_spin": 0.20,
+            "x_label_region_spin": 0.20,
+            "y_values_region_spin": 0.20,
+            "y_label_region_spin": 0.20,
+            "y2_values_region_spin": 0.20,
+            "y2_label_region_spin": 0.20,
             "title_region_height_spin": 1.00,
             "outer_left_margin_spin": 0.20,
             "outer_right_margin_spin": 0.30,
@@ -4217,6 +4474,12 @@ class GraphMaker(QMainWindow):
                 "title": float(self.title_spacing_spin.value()),
                 "axis_label": float(self.axis_label_spacing_spin.value()),
                 "tick": float(self.tick_label_spacing_spin.value()),
+                "x_tick": cm_to_points(self.x_values_region_spin.value()),
+                "y_tick": cm_to_points(self.y_values_region_spin.value()),
+                "y2_tick": cm_to_points(self.y2_values_region_spin.value()),
+                "x_axis_label": cm_to_points(self.x_label_region_spin.value()),
+                "y_axis_label": cm_to_points(self.y_label_region_spin.value()),
+                "y2_axis_label": cm_to_points(self.y2_label_region_spin.value()),
             },
         }
 
@@ -4941,6 +5204,36 @@ class GraphMaker(QMainWindow):
             setting["color_mode"] = "solid"
             setting["color"] = result["color"]
         self.update_line_color_button(setting)
+
+    def apply_palette_to_line_series(self):
+        """Apply ordered shades from one palette to every selected line series."""
+        series = self.get_selected_series_info()
+        if not series:
+            QMessageBox.information(
+                self, "Series palette", "먼저 Plot에서 Y 데이터를 하나 이상 선택하세요."
+            )
+            return
+
+        label_by_source = {source: label for source, label in series}
+        selected_sources = [source for source, _label in series]
+        ordered_sources = [source for source in self.line_order if source in label_by_source]
+        ordered_sources += [source for source in selected_sources if source not in ordered_sources]
+        labels = [label_by_source[source] for source in ordered_sources]
+        dialog = SeriesPaletteDialog(labels, self)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+
+        palette_name = selected_sequential_palette(dialog.palette_combo)
+        for source, position, color in zip(ordered_sources, dialog.positions(), dialog.colors()):
+            setting = self.ensure_line_setting(source)
+            setting["color_mode"] = "solid"
+            setting["color"] = color
+            setting["palette_name"] = palette_name
+            setting["palette_position"] = float(position)
+
+        current_source = self.get_current_line_source()
+        if current_source is not None:
+            self.update_line_color_button(self.ensure_line_setting(current_source))
 
 
     def update_line_marker_face_button(self, setting):
@@ -7539,6 +7832,12 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
         self.setAutoFillBackground(True)
         self._fit_preview_image = None
         self._fit_preview_margin = 6.0
+        self._base_preview_dpi = max(72.0, float(figure.dpi))
+        self._preview_dpi_cap = 360.0
+        self._resize_render_timer = QtCore.QTimer(self)
+        self._resize_render_timer.setSingleShot(True)
+        self._resize_render_timer.setInterval(120)
+        self._resize_render_timer.timeout.connect(self.draw_idle)
 
         # Preview-only layout aids. They do not modify the Matplotlib Figure.
         self._layout_guides_enabled = True
@@ -7583,10 +7882,31 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
         # converts the widget pixel size back into figure inches.
         event.accept()
         self.update()
+        self._resize_render_timer.start()
+
+    def _preview_render_dpi(self):
+        """Choose enough DPI for a sharp fitted preview at the current size."""
+        figure_width = max(1e-6, float(self.figure.get_figwidth()))
+        figure_height = max(1e-6, float(self.figure.get_figheight()))
+        ruler = float(self._ruler_size) if self._layout_guides_enabled else 0.0
+        margin = float(self._fit_preview_margin)
+        available_width = max(1.0, float(self.width()) - 2.0 * margin - ruler)
+        available_height = max(1.0, float(self.height()) - 2.0 * margin - ruler)
+        fit_scale = min(available_width / figure_width, available_height / figure_height)
+        try:
+            device_ratio = max(1.0, float(self.devicePixelRatioF()))
+        except Exception:
+            device_ratio = 1.0
+        requested = fit_scale * device_ratio
+        requested = float(int(np.ceil(requested / 10.0)) * 10)
+        return min(self._preview_dpi_cap, max(self._base_preview_dpi, requested))
 
     def draw(self):
-        # Render using the figure's configured physical size and DPI, then retain
-        # a detached image that can be scaled only for the on-screen preview.
+        # Render at a DPI appropriate for the fitted on-screen size while
+        # retaining the exact figure dimensions in inches.
+        preview_dpi = self._preview_render_dpi()
+        if abs(float(self.figure.dpi) - preview_dpi) >= 0.5:
+            self.figure.set_dpi(preview_dpi)
         super().draw()
         try:
             rgba = np.asarray(self.buffer_rgba())
@@ -11119,12 +11439,14 @@ class LineBarGraphMaker(base.GraphMaker):
         if not hasattr(self, "ax"):
             return
         try:
-            label_pad = float(self.axis_label_spacing_spin.value())
+            x_label_pad = cm_to_points(self.x_label_region_spin.value())
+            y_label_pad = cm_to_points(self.y_label_region_spin.value())
+            y2_label_pad = cm_to_points(self.y2_label_region_spin.value())
         except Exception:
-            label_pad = DEFAULT_TEXT_SPACING
+            x_label_pad = y_label_pad = y2_label_pad = DEFAULT_TEXT_SPACING
 
-        self.ax.set_xlabel(self.x_axis_edit.text().strip(), labelpad=label_pad)
-        self.ax.set_ylabel(self.y_axis_edit.text().strip(), labelpad=label_pad)
+        self.ax.set_xlabel(self.x_axis_edit.text().strip(), labelpad=x_label_pad)
+        self.ax.set_ylabel(self.y_axis_edit.text().strip(), labelpad=y_label_pad)
         self.ax.set_in_layout(True)
         self.ax.xaxis.label.set_in_layout(True)
         self.ax.yaxis.label.set_in_layout(True)
@@ -11132,7 +11454,7 @@ class LineBarGraphMaker(base.GraphMaker):
         self.ax.yaxis.label.set_visible(True)
 
         if getattr(self, "ax2", None) is not None:
-            self.ax2.set_ylabel(self.y2_axis_edit.text().strip(), labelpad=label_pad)
+            self.ax2.set_ylabel(self.y2_axis_edit.text().strip(), labelpad=y2_label_pad)
             self.ax2.yaxis.label.set_in_layout(True)
             self.ax2.yaxis.label.set_visible(True)
 
