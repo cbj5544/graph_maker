@@ -22,9 +22,7 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-# Select and import the bundled Qt binding explicitly. Matplotlib's automatic
-# Qt discovery can miss PySide6 inside a frozen PyInstaller application even
-# though the binding DLLs are present.
+# Use PySide6 consistently for the application and Matplotlib's Qt backend.
 os.environ.setdefault("QT_API", "pyside6")
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -41,7 +39,7 @@ from matplotlib.transforms import Affine2D
 from matplotlib.offsetbox import OffsetImage, AnnotationBbox
 from matplotlib.image import AxesImage
 from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.ticker import MultipleLocator, AutoMinorLocator, FormatStrFormatter
+from matplotlib.ticker import MultipleLocator, AutoMinorLocator, FormatStrFormatter, LogLocator, FixedLocator, FuncFormatter
 from matplotlib import font_manager as mpl_font_manager
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
@@ -192,6 +190,29 @@ def selected_sequential_palette(combo):
     """Return the Matplotlib palette key stored behind a readable combo label."""
     value = combo.currentData()
     return str(value) if value in SEQUENTIAL_COLOR_PALETTES else "Blues"
+
+
+class AutoDecimalSpinBox(QSpinBox):
+    """Allow typing Auto as well as a fixed tick-label precision."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(-1, 10)
+        self.setSpecialValueText("Auto")
+        self.setValue(-1)
+
+    def validate(self, text, pos):
+        normalized = text.strip().casefold()
+        if normalized == "auto":
+            return QtGui.QValidator.State.Acceptable, text, pos
+        if normalized and "auto".startswith(normalized):
+            return QtGui.QValidator.State.Intermediate, text, pos
+        return super().validate(text, pos)
+
+    def valueFromText(self, text):
+        if text.strip().casefold() == "auto":
+            return self.minimum()
+        return super().valueFromText(text)
 
 
 class ModernProxyStyle(QtWidgets.QProxyStyle):
@@ -366,7 +387,10 @@ def scaled_svg_for_powerpoint(
         except Exception:
             pass
 
+    spacing_callback = getattr(figure, "_apply_axis_spacing", None)
     try:
+        if callable(spacing_callback):
+            spacing_callback()
         yield
     finally:
         for restore in reversed(restorers):
@@ -374,6 +398,8 @@ def scaled_svg_for_powerpoint(
                 restore()
             except Exception:
                 pass
+        if callable(spacing_callback):
+            spacing_callback()
 
 
 def correct_svg_stroke_widths_for_powerpoint(path, scale=SVG_PPT_GEOMETRY_SCALE):
@@ -1045,6 +1071,7 @@ def load_datasets(
     x_data,
     y_data,
     legend_labels=None,
+    series_x_data=None,
 ):
     """
     Excel에서 X/Y 데이터를 읽어 그래프용 데이터셋을 만든다.
@@ -1078,8 +1105,6 @@ def load_datasets(
             "Y 데이터와 범례 레이블의 개수가 같아야 합니다."
         )
 
-    x = pd.to_numeric(df[x_data], errors="coerce")
-
     data_dict = {}
 
     for y_name, legend_name in zip(y_data, legend_labels):
@@ -1090,6 +1115,10 @@ def load_datasets(
             )
 
         y = pd.to_numeric(df[y_name], errors="coerce")
+        x_name = (series_x_data or {}).get(y_name) or x_data
+        if x_name not in df.columns:
+            raise ValueError(f"'{y_name}'의 X 데이터 '{x_name}'를 찾을 수 없습니다.")
+        x = pd.to_numeric(df[x_name], errors="coerce")
 
         display_label = legend_name.strip()
 
@@ -1098,9 +1127,12 @@ def load_datasets(
 
         # 원래 Excel 열 이름을 key로 사용한다.
         # 범례명이 서로 같아도 데이터가 덮어써지지 않는다.
+        # Each series may populate different spreadsheet rows. Empty cells in
+        # other rows must not break the line between this series' valid points.
+        valid = np.isfinite(x) & np.isfinite(y)
         data_dict[y_name] = {
-            "x": x,
-            "y": y,
+            "x": x.loc[valid].reset_index(drop=True),
+            "y": y.loc[valid].reset_index(drop=True),
             "label": display_label,
         }
 
@@ -1178,8 +1210,42 @@ def draw_graph(
     minor_x_step=None,
     minor_y_step=None,
     minor_y2_step=None,
+    x_log_on=False,
+    y_log_on=False,
+    y2_log_on=False,
+    x_log_tick_values=None,
+    y_log_tick_values=None,
+    y2_log_tick_values=None,
 ):
     """그래프, 보조 Y2축, 포인트, 오차막대, Area 객체를 그린다."""
+
+    # Validate explicit limits before changing the current preview.
+    for enabled, name, limits in (
+        (x_log_on, "X", (x_min, x_max, origin_x)),
+        (y_log_on, "Y1", (y_min, y_max, origin_y)),
+        (y2_on and y2_log_on, "Y2", (y2_min, y2_max)),
+    ):
+        if enabled and any(value is not None and (not np.isfinite(value) or value <= 0) for value in limits):
+            raise ValueError(f"{name} 로그 축의 범위와 원점은 0보다 큰 유한한 값이어야 합니다.")
+
+    positive_data = {"X": False, "Y1": False, "Y2": False}
+    used_axes = set()
+    for source, dataset in data_dict.items():
+        side = "Y2" if y2_on and (line_settings or {}).get(source, {}).get("axis") == "Y2" else "Y1"
+        used_axes.update(("X", side))
+        x = np.asarray(pd.to_numeric(dataset["x"], errors="coerce"), dtype=float)
+        y = np.asarray(pd.to_numeric(dataset["y"], errors="coerce"), dtype=float)
+        valid = np.isfinite(x) & np.isfinite(y)
+        if x_log_on:
+            valid &= x > 0
+        logarithmic_y = y2_log_on if side == "Y2" else y_log_on
+        if logarithmic_y:
+            valid &= y > 0
+        if np.any(valid):
+            positive_data["X"] = positive_data[side] = True
+    for name, enabled in (("X", x_log_on), ("Y1", y_log_on), ("Y2", y2_on and y2_log_on)):
+        if enabled and name in used_axes and not positive_data[name]:
+            raise ValueError(f"{name} 로그 축에 표시할 양수 데이터가 없습니다.")
 
     ax.clear()
 
@@ -1202,6 +1268,16 @@ def draw_graph(
     ax2 = ax.twinx() if y2_on else None
     if ax2 is not None:
         ax2.patch.set_visible(False)
+
+    for target, dimension, logarithmic in (
+        (ax, "x", x_log_on), (ax, "y", y_log_on), (ax2, "y", y2_log_on),
+    ):
+        if target is not None:
+            setter = getattr(target, f"set_{dimension}scale")
+            if logarithmic:
+                setter("log", base=10, nonpositive="mask")
+            else:
+                setter("linear")
 
     def get_line_style(style_name, gap=3.0):
         gap = max(0.0, float(gap))
@@ -1687,12 +1763,21 @@ def draw_graph(
         c20, c21 = ax2.get_ylim()
         ax2.set_ylim(c20 if y2_min is None else y2_min, c21 if y2_max is None else y2_max)
 
-    if major_x_step is not None:
+    if major_x_step is not None and not x_log_on:
         ax.xaxis.set_major_locator(MultipleLocator(major_x_step))
-    if major_y_step is not None:
+    if major_y_step is not None and not y_log_on:
         ax.yaxis.set_major_locator(MultipleLocator(major_y_step))
-    if ax2 is not None and major_y2_step is not None:
+    if ax2 is not None and major_y2_step is not None and not y2_log_on:
         ax2.yaxis.set_major_locator(MultipleLocator(major_y2_step))
+
+    for axis, logarithmic, values in (
+        (ax.xaxis, x_log_on, x_log_tick_values),
+        (ax.yaxis, y_log_on, y_log_tick_values),
+        (ax2.yaxis if ax2 is not None else None, y2_log_on, y2_log_tick_values),
+    ):
+        if axis is not None and logarithmic and values:
+            axis.set_major_locator(FixedLocator(values))
+            axis.set_major_formatter(FuncFormatter(lambda value, position: f"{value:g}"))
 
     # Major tick label decimal places. None keeps Matplotlib automatic formatting.
     if x_decimals is not None:
@@ -1703,10 +1788,10 @@ def draw_graph(
         ax2.yaxis.set_major_formatter(FormatStrFormatter(f"%.{int(y2_decimals)}f"))
 
     if minor_ticks_on:
-        ax.xaxis.set_minor_locator(MultipleLocator(minor_x_step) if minor_x_step else AutoMinorLocator(2))
-        ax.yaxis.set_minor_locator(MultipleLocator(minor_y_step) if minor_y_step else AutoMinorLocator(2))
+        ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10)) if x_log_on else (MultipleLocator(minor_x_step) if minor_x_step else AutoMinorLocator(2)))
+        ax.yaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10)) if y_log_on else (MultipleLocator(minor_y_step) if minor_y_step else AutoMinorLocator(2)))
         if ax2 is not None:
-            ax2.yaxis.set_minor_locator(MultipleLocator(minor_y2_step) if minor_y2_step else AutoMinorLocator(2))
+            ax2.yaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10)) if y2_log_on else (MultipleLocator(minor_y2_step) if minor_y2_step else AutoMinorLocator(2)))
     else:
         ax.minorticks_off()
         if ax2 is not None:
@@ -1744,6 +1829,9 @@ def draw_graph(
     y_tick_pad = float(text_spacing.get("y_tick", fallback_tick_pad))
     y2_tick_pad = float(text_spacing.get("y2_tick", fallback_tick_pad))
     axes_for_ticks = [ax] + ([ax2] if ax2 is not None else [])
+    # Tick strokes always follow the axis frame, including legacy projects
+    # that stored a separate custom tick width.
+    tick_width = float(axis_line_width if axis_line_width is not None else ax.spines["bottom"].get_linewidth())
     if tick_mode == "Custom" and tick_width is not None and tick_length is not None:
         ax.tick_params(axis="x", which="major", width=tick_width, length=tick_length, pad=x_tick_pad)
         ax.tick_params(axis="y", which="major", width=tick_width, length=tick_length, pad=y_tick_pad)
@@ -1757,9 +1845,9 @@ def draw_graph(
         # Explicitly restore Matplotlib's default tick dimensions.  The Tick
         # master switch hides marks by setting their length to zero, and a
         # plain tick_params(pad=...) call does not undo that state.
-        default_x_major_width = DEFAULT_TICK_WIDTH
+        default_x_major_width = tick_width
         default_x_major_length = DEFAULT_TICK_LENGTH
-        default_y_major_width = DEFAULT_TICK_WIDTH
+        default_y_major_width = tick_width
         default_y_major_length = DEFAULT_TICK_LENGTH
         ax.tick_params(
             axis="x", which="major", width=default_x_major_width,
@@ -1775,8 +1863,8 @@ def draw_graph(
                 length=default_y_major_length, pad=y2_tick_pad,
             )
         if minor_ticks_on:
-            default_x_minor_width = DEFAULT_TICK_WIDTH
-            default_y_minor_width = DEFAULT_TICK_WIDTH
+            default_x_minor_width = tick_width
+            default_y_minor_width = tick_width
             ax.tick_params(
                 axis="x", which="minor", width=default_x_minor_width,
                 length=default_x_major_length * 0.5,
@@ -1868,6 +1956,42 @@ class GraphMaker(QMainWindow):
         self._updating_area_region_details = False
 
         self._build_ui()
+        self.setAcceptDrops(True)
+        if app is not None:
+            app.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        # Handle file URLs before child editors or sortable lists consume them.
+        # Internal list drags have no URLs and retain their existing behavior.
+        if (
+            event.type() in (
+                QtCore.QEvent.DragEnter, QtCore.QEvent.DragMove, QtCore.QEvent.Drop
+            )
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+            and event.mimeData().hasUrls()
+        ):
+            urls = event.mimeData().urls()
+            path = Path(urls[0].toLocalFile()) if len(urls) == 1 and urls[0].isLocalFile() else None
+            if path is None or not path.is_file() or path.suffix.lower() not in {".xlsx", ".xls", ".cbj"}:
+                event.ignore()
+                self.status_label.setText("엑셀(.xlsx, .xls) 또는 .cbj 파일을 한 개씩 놓으세요.")
+                return True
+            if event.type() != QtCore.QEvent.Drop:
+                event.setDropAction(Qt.CopyAction)
+                event.accept()
+                return True
+            if path.suffix.lower() == ".cbj":
+                ok = self._maybe_save_changes() and self.load_project(str(path))
+            else:
+                ok = self.load_excel_file(str(path))
+            if ok:
+                event.setDropAction(Qt.CopyAction)
+                event.accept()
+            else:
+                event.ignore()
+            return True
+        return super().eventFilter(watched, event)
 
     # =========================================================================
     # UI 구성
@@ -1898,7 +2022,7 @@ class GraphMaker(QMainWindow):
         plot_button.setMinimumHeight(30)
         control_layout.addWidget(plot_button)
 
-        self.status_label = QLabel("Ready")
+        self.status_label = QLabel("Ready — 엑셀 또는 .cbj 파일을 놓아 불러오기")
         control_layout.addWidget(self.status_label)
 
         splitter.addWidget(control_widget)
@@ -1907,7 +2031,7 @@ class GraphMaker(QMainWindow):
         # 공통 위젯 생성
         # ---------------------------------------------------------------------
         self.file_edit = QLineEdit()
-        self.file_edit.setPlaceholderText("Excel 파일을 선택하세요")
+        self.file_edit.setPlaceholderText("Excel 파일을 선택하거나 화면에 놓으세요")
 
         browse_button = QPushButton("Browse")
         browse_button.clicked.connect(self.select_file)
@@ -2093,10 +2217,7 @@ class GraphMaker(QMainWindow):
 
         # Tick-label decimal places for X / Y1 / Y2. -1 means automatic.
         def make_decimal_spin():
-            spin = QSpinBox()
-            spin.setRange(-1, 10)
-            spin.setSpecialValueText("Auto")
-            spin.setValue(-1)
+            spin = AutoDecimalSpinBox()
             spin.setToolTip("Number of decimal places shown on major tick labels. Auto uses Matplotlib formatting.")
             return spin
 
@@ -2265,7 +2386,13 @@ class GraphMaker(QMainWindow):
         data_form.addRow("Sheet", self.sheet_combo)
         data_form.addRow("Header row", self.header_spin)
         data_form.addRow("X data", self.x_combo)
+        self.x_data_form = data_form
+        self._additional_x_combos = []
         data_layout.addLayout(data_form)
+
+        self.add_x_data_button = QPushButton("Add X data")
+        self.add_x_data_button.clicked.connect(self.add_x_data)
+        data_layout.addWidget(self.add_x_data_button)
 
         refresh_button = QPushButton("Refresh columns")
         refresh_button.clicked.connect(self.refresh_columns)
@@ -2286,8 +2413,8 @@ class GraphMaker(QMainWindow):
         data_layout.addWidget(self.y_table, 1)
 
         y_axis_hint = QLabel(
-            "Y type selects the vertical axis for each series. "
-            "Y2 is enabled automatically when at least one checked series uses Y2."
+            "Type selects the vertical axis: Y1 = left, Y2 = right. "
+            "After Add X data, the suffix selects the X data number: Y1.2 uses X data (2) on the left axis."
         )
         y_axis_hint.setWordWrap(True)
         y_axis_hint.setStyleSheet("color: #666666;")
@@ -2357,19 +2484,51 @@ class GraphMaker(QMainWindow):
         axis_form2 = QFormLayout()
         axis_form2.addRow("Grid", self.grid_radio_widget)
         axis_form2.addRow("Frame", border_widget)
+        for axis_key, axis_label in (("x", "X"), ("y", "Y1"), ("y2", "Y2")):
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            group = QButtonGroup(row)
+            on_button = QRadioButton("On")
+            off_button = QRadioButton("Off")
+            group.addButton(on_button)
+            group.addButton(off_button)
+            off_button.setChecked(True)
+            layout.addWidget(on_button)
+            layout.addWidget(off_button)
+            layout.addStretch(1)
+            row.setToolTip("Base-10 logarithmic scale. Only positive values are shown; tick spacing is automatic.")
+            setattr(self, f"{axis_key}_log_widget", row)
+            setattr(self, f"{axis_key}_log_on_radio", on_button)
+            setattr(self, f"{axis_key}_log_off_radio", off_button)
+            on_button.toggled.connect(self.update_axis_tick_option_states)
+            axis_form2.addRow(f"{axis_label} log scale", row)
         axis_form2.addRow("X range", x_range_widget)
         axis_form2.addRow("Y range", y_range_widget)
         axis_form2.addRow("Y2 range", self.y2_range_widget)
+        range_hint = QLabel("Log limits: 1e3 or 10^3 = 1000; 10e3 = 10000.")
+        range_hint.setWordWrap(True)
+        range_hint.setStyleSheet("color: #666666;")
+        axis_form2.addRow(range_hint)
         axis_form2.addRow("Origin", origin_widget)
-        axis_form2.addRow("X step", self.axis_x_major_step_edit)
-        axis_form2.addRow("Y step", self.axis_y_major_step_edit)
-        axis_form2.addRow("Y2 step", self.axis_y2_major_step_edit)
+        for key, name in (("x", "X"), ("y", "Y1"), ("y2", "Y2")):
+            label = QLabel(f"{name} step")
+            values_edit = QLineEdit()
+            values_edit.setPlaceholderText("Auto (powers of 10)")
+            values_edit.setToolTip("Comma-separated positive tick values, e.g. 10, 20, 30, 40. Blank uses automatic logarithmic ticks.")
+            stack = QStackedWidget()
+            stack.addWidget(getattr(self, f"axis_{key}_major_step_edit"))
+            stack.addWidget(values_edit)
+            setattr(self, f"axis_{key}_tick_input_label", label)
+            setattr(self, f"axis_{key}_log_values_edit", values_edit)
+            setattr(self, f"axis_{key}_tick_input_stack", stack)
+            axis_form2.addRow(label, stack)
         axis_layout.addLayout(axis_form2)
 
         tick_group = QGroupBox("Tick settings")
         tick_layout = QFormLayout(tick_group)
         tick_layout.addRow("Mode", self.tick_mode_combo)
-        tick_layout.addRow("Width", self.tick_width_spin)
+        tick_layout.addRow("Width", QLabel("Follows Axis line width"))
         tick_layout.addRow("Length", self.tick_length_spin)
         tick_layout.addRow("Minor ticks", self.minor_tick_combo)
         tick_layout.addRow("Minor X step", self.axis_x_minor_step_edit)
@@ -2737,6 +2896,7 @@ class GraphMaker(QMainWindow):
 
         def make_point_cm_spin(value):
             spin = QDoubleSpinBox()
+            spin.setKeyboardTracking(False)
             spin.setRange(0.01, 20.0)
             spin.setDecimals(3)
             spin.setSingleStep(0.01)
@@ -2865,7 +3025,7 @@ class GraphMaker(QMainWindow):
         self.point_marker_style_combo.currentTextChanged.connect(self.update_point_option_states)
         self.point_marker_size_spin.valueChanged.connect(self.save_current_point_setting)
         for widget in (
-            self.point_marker_width_spin, self.point_marker_height_spin,
+            self.point_marker_height_spin,
             self.point_marker_rotation_spin, self.point_marker_edge_width_spin,
             self.point_marker_arm_ratio_spin, self.point_marker_polygon_sides_spin,
             self.point_marker_polygon_diameter_spin,
@@ -3264,8 +3424,8 @@ class GraphMaker(QMainWindow):
         self.x_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
         self.x_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
         self.x_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
-        x_region_form.addRow("Tick-label gap", self.x_values_region_spin)
-        x_region_form.addRow("Axis-label gap", self.x_label_region_spin)
+        x_region_form.addRow("Axis-data space", self.x_values_region_spin)
+        x_region_form.addRow("Data-label space", self.x_label_region_spin)
         design_layout.addWidget(self.x_region_group)
 
         self.y_region_group = QGroupBox("Primary vertical axis (Y1)")
@@ -3273,8 +3433,8 @@ class GraphMaker(QMainWindow):
         self.y_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
         self.y_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
         self.y_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
-        y_region_form.addRow("Tick-label gap", self.y_values_region_spin)
-        y_region_form.addRow("Axis-label gap", self.y_label_region_spin)
+        y_region_form.addRow("Axis-data space", self.y_values_region_spin)
+        y_region_form.addRow("Data-label space", self.y_label_region_spin)
         design_layout.addWidget(self.y_region_group)
 
         self.y2_region_group = QGroupBox("Secondary vertical axis (Y2)")
@@ -3282,8 +3442,15 @@ class GraphMaker(QMainWindow):
         self.y2_tick_region_spin = make_cm_spin(DEFAULT_TICK_LENGTH_CM, 0.0, 20.0, 0.01)
         self.y2_values_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
         self.y2_label_region_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
-        y2_region_form.addRow("Tick-label gap", self.y2_values_region_spin)
-        y2_region_form.addRow("Axis-label gap", self.y2_label_region_spin)
+        y2_region_form.addRow("Axis-data space", self.y2_values_region_spin)
+        y2_region_form.addRow("Data-label space", self.y2_label_region_spin)
+        for key in ("x", "y", "y2"):
+            getattr(self, f"{key}_values_region_spin").setToolTip(
+                "Gap from the outer edge of the axis (including outward ticks) to the nearest tick-value text, in cm."
+            )
+            getattr(self, f"{key}_label_region_spin").setToolTip(
+                "Gap from the outer edge of the tick-value text to the axis title, in cm."
+            )
         design_layout.addWidget(self.y2_region_group)
 
         top_group = QGroupBox("Title area")
@@ -3746,6 +3913,7 @@ class GraphMaker(QMainWindow):
 
     def _capture_y_table_state(self):
         rows = []
+        series_x = self.get_series_x_data()
         for row in range(self.y_table.rowCount()):
             use_item = self.y_table.item(row, 0)
             data_item = self.y_table.item(row, 1)
@@ -3758,8 +3926,43 @@ class GraphMaker(QMainWindow):
                 "use": use_item is not None and use_item.checkState() == Qt.Checked,
                 "legend": legend_item.text() if legend_item is not None else data_item.text(),
                 "y_type": axis_combo.currentText() if isinstance(axis_combo, QComboBox) else "Y1",
+                "x_data": series_x.get(data_item.text().strip(), ""),
             })
         return rows
+
+    def get_series_x_data(self):
+        result = {}
+        columns = [self.x_combo, *getattr(self, "_additional_x_combos", [])]
+        for row in range(self.y_table.rowCount()):
+            data_item = self.y_table.item(row, 1)
+            combo = self.y_table.cellWidget(row, 3)
+            if data_item is not None and isinstance(combo, QComboBox):
+                parts = combo.currentText().split(".")
+                index = int(parts[1]) - 1 if len(parts) == 2 and parts[1].isdigit() else 0
+                if 0 <= index < len(columns):
+                    result[data_item.text().strip()] = columns[index].currentText()
+        return result
+
+    def add_x_data(self, *_args, column=None):
+        combo = QComboBox()
+        combo.addItems([self.x_combo.itemText(i) for i in range(self.x_combo.count())])
+        combo.setCurrentText(column or self.x_combo.currentText())
+        self._additional_x_combos.append(combo)
+        self.x_data_form.addRow(f"X data ({len(self._additional_x_combos) + 1})", combo)
+        combo.currentTextChanged.connect(self._on_series_x_changed)
+        self._install_series_x_column()
+        self.mark_project_dirty()
+        if getattr(self, "_history_installed", False):
+            self._connect_live_history_widgets()
+            self._schedule_live_change()
+
+    def _restore_additional_x_data(self, names):
+        for combo in self._additional_x_combos:
+            self.x_data_form.removeRow(combo)
+        self._additional_x_combos = []
+        for name in names or []:
+            self.add_x_data(column=name)
+        self._install_series_x_column()
 
     def _restore_y_table_state(self, rows):
         saved = {str(item.get("data", "")): item for item in (rows or []) if isinstance(item, dict)}
@@ -3782,7 +3985,10 @@ class GraphMaker(QMainWindow):
                     legend_item.setText(str(item.get("legend", source)))
                 if isinstance(axis_combo, QComboBox):
                     old = axis_combo.blockSignals(True)
-                    axis_combo.setCurrentText("Y2" if item.get("y_type") == "Y2" else "Y1")
+                    desired = str(item.get("y_type", "Y1"))
+                    if self._additional_x_combos and "." not in desired:
+                        desired += ".1"
+                    axis_combo.setCurrentText(desired)
                     axis_combo.blockSignals(old)
         finally:
             self.y_table.blockSignals(False)
@@ -3824,6 +4030,7 @@ class GraphMaker(QMainWindow):
                 "sheet": self.sheet_combo.currentText(),
                 "header_row": int(self.header_spin.value()),
                 "x_data": self.x_combo.currentText(),
+                "additional_x_data": [combo.currentText() for combo in self._additional_x_combos],
                 "y_rows": self._capture_y_table_state(),
             },
             "models": {
@@ -3954,6 +4161,7 @@ class GraphMaker(QMainWindow):
                 saved_x = str(data.get("x_data", ""))
                 if self.x_combo.findText(saved_x) >= 0:
                     self.x_combo.setCurrentText(saved_x)
+                self._restore_additional_x_data(data.get("additional_x_data", []))
                 self._restore_y_table_state(data.get("y_rows", []))
 
             widget_state = dict(payload.get("widgets", {}) or {})
@@ -3968,6 +4176,11 @@ class GraphMaker(QMainWindow):
                         widget_state["tick_length_spin"] = tick_state
                     except (TypeError, ValueError):
                         pass
+            # Older projects have linear axes, even when opened in a window
+            # that previously displayed a logarithmic project.
+            for axis_key in ("x", "y", "y2"):
+                getattr(self, f"{axis_key}_log_off_radio").setChecked(True)
+                getattr(self, f"axis_{axis_key}_log_values_edit").clear()
             self._restore_simple_widget_state(widget_state)
             # Region-era projects stored tick length in Design. Migrate the X
             # value to the single Axis length; all axes now share that source.
@@ -4182,12 +4395,34 @@ class GraphMaker(QMainWindow):
         custom = self.tick_mode_combo.currentText() == "Custom"
         minor_on = self.minor_tick_combo.currentText() == "On"
         y2_on = getattr(self, "y2_on_radio", None) is not None and self.y2_on_radio.isChecked()
-        self.tick_width_spin.setEnabled(custom)
+        self.tick_width_spin.setEnabled(False)
         self.tick_length_spin.setEnabled(True)
         self.axis_x_minor_step_edit.setEnabled(custom and minor_on)
         self.axis_y_minor_step_edit.setEnabled(custom and minor_on)
         if hasattr(self, "axis_y2_minor_step_edit"):
             self.axis_y2_minor_step_edit.setEnabled(custom and minor_on and y2_on)
+        self.update_axis_scale_option_states()
+
+    def update_axis_scale_option_states(self):
+        categorical = hasattr(self, "x_axis_type_combo") and self._effective_x_axis_type() == "Categorical"
+        for key in ("x", "y", "y2"):
+            log_button = getattr(self, f"{key}_log_on_radio", None)
+            if log_button is None:
+                continue
+            available = not categorical if key == "x" else (self.y2_on_radio.isChecked() if key == "y2" else True)
+            getattr(self, f"{key}_log_widget").setEnabled(available)
+            getattr(self, f"axis_{key}_major_step_edit").setEnabled(available and not log_button.isChecked())
+            stack = getattr(self, f"axis_{key}_tick_input_stack", None)
+            if stack is not None:
+                logarithmic = log_button.isChecked()
+                stack.setCurrentIndex(1 if logarithmic else 0)
+                stack.setEnabled(available)
+                name = {"x": "X", "y": "Y1", "y2": "Y2"}[key]
+                getattr(self, f"axis_{key}_tick_input_label").setText(
+                    f"{name} tick values" if logarithmic else f"{name} step"
+                )
+            if log_button.isChecked() or not available:
+                getattr(self, f"axis_{key}_minor_step_edit").setEnabled(False)
 
     def update_y2_option_states(self, *_args):
         """Data 표에서 자동 결정된 Y2 사용 여부에 따라 Y2 전용 옵션만 활성화한다."""
@@ -4195,7 +4430,7 @@ class GraphMaker(QMainWindow):
             return
         on = self.y2_on_radio.isChecked()
 
-        for name in ["y2_axis_edit", "y2_range_widget", "axis_y2_major_step_edit"]:
+        for name in ["y2_axis_edit", "y2_range_widget", "axis_y2_major_step_edit", "y2_log_widget"]:
             widget = getattr(self, name, None)
             if widget is not None:
                 widget.setEnabled(on)
@@ -4206,6 +4441,7 @@ class GraphMaker(QMainWindow):
                 and self.minor_tick_combo.currentText() == "On"
             )
             self.axis_y2_minor_step_edit.setEnabled(on and custom_minor)
+        self.update_axis_scale_option_states()
 
         # Typography의 Y2 label 행
         if hasattr(self, "text_style_controls") and "y2_label" in self.text_style_controls:
@@ -4418,9 +4654,10 @@ class GraphMaker(QMainWindow):
         # Distances from each canvas edge to the Plot-area rectangle.  Outer
         # margins are added outside the existing axis/title regions, so the
         # requested physical Plot width/height remain unchanged.
-        left = outer_left + y_label + y_values + y_tick
-        right = y2_tick + y2_values + y2_label + outer_right
-        bottom = outer_bottom + x_tick + x_values + x_label
+        extents = getattr(self, "_axis_text_extents_cm", {})
+        left = outer_left + y_label + y_values + y_tick + sum(extents.get("y", (0.0, 0.0)))
+        right = y2_tick + y2_values + y2_label + outer_right + (sum(extents.get("y2", (0.0, 0.0))) if y2_on else 0.0)
+        bottom = outer_bottom + x_tick + x_values + x_label + sum(extents.get("x", (0.0, 0.0)))
         top = title + outer_top
         canvas_w = left + plot_w + right
         canvas_h = bottom + plot_h + top
@@ -4491,6 +4728,11 @@ class GraphMaker(QMainWindow):
         plot_h = float(settings["plot_height_cm"])
         left = float(settings["left_cm"])
         bottom = float(settings["bottom_cm"])
+        self._axis_spacing_cm = {
+            key: (float(getattr(self, f"{key}_values_region_spin").value()),
+                  float(getattr(self, f"{key}_label_region_spin").value()))
+            for key in ("x", "y", "y2")
+        }
 
         self.figure.set_size_inches(canvas_w / 2.54, canvas_h / 2.54, forward=False)
         self.figure.set_facecolor(settings["canvas_color"])
@@ -4619,43 +4861,41 @@ class GraphMaker(QMainWindow):
     # =========================================================================
 
     def select_file(self):
-
         file_name, _ = QFileDialog.getOpenFileName(
             self,
             "Excel 파일 선택",
             "",
             "Excel Files (*.xlsx *.xls)",
         )
+        if file_name:
+            self.load_excel_file(file_name)
 
-        if file_name == "":
-            return
-
-        self.file_edit.setText(
-            file_name
-        )
-
+    def load_excel_file(self, file_name):
+        """Use the same workbook loading flow for Browse and file drops."""
         try:
-            sheet_names = get_sheet_names(
-                file_name
-            )
+            # Validate before changing the current data source.
+            sheet_names = get_sheet_names(file_name)
+            if not sheet_names:
+                raise ValueError("The Excel workbook has no worksheets.")
+            get_headers(file_name, sheet_names[0], self.header_spin.value())
 
-            self.sheet_combo.blockSignals(True)
-
+            # Signals can read the workbook, so update path and sheets together.
+            file_blocker = QtCore.QSignalBlocker(self.file_edit)
+            sheet_blocker = QtCore.QSignalBlocker(self.sheet_combo)
+            self.file_edit.setText(file_name)
             self.sheet_combo.clear()
-            self.sheet_combo.addItems(
-                sheet_names
-            )
-
-            self.sheet_combo.blockSignals(False)
-
+            self.sheet_combo.addItems(sheet_names)
+            del sheet_blocker, file_blocker
             self.refresh_columns()
-
-            self.status_label.setText(
-                f"Loaded: {Path(file_name).name}"
-            )
-
+            update_x = getattr(self, "_update_x_axis_type_states", None)
+            if callable(update_x):
+                update_x()
+            self._mark_project_changed()
+            self.status_label.setText(f"Loaded: {Path(file_name).name}")
+            return True
         except Exception as error:
             self.show_error(error)
+            return False
 
     # =========================================================================
     # 열 목록 갱신
@@ -4830,7 +5070,7 @@ class GraphMaker(QMainWindow):
         if data_item is not None and isinstance(axis_combo, QComboBox):
             source_name = data_item.text().strip()
             setting = self.ensure_line_setting(source_name)
-            setting["axis"] = "Y2" if axis_combo.currentText() == "Y2" else "Y"
+            setting["axis"] = "Y2" if axis_combo.currentText().split(".")[0] == "Y2" else "Y"
         self.sync_y2_from_data_table()
         self.update_line_series_list()
         self.mark_project_dirty()
@@ -4842,7 +5082,7 @@ class GraphMaker(QMainWindow):
             if data_item is None or data_item.text().strip() != source_name:
                 continue
             axis_combo = self.y_table.cellWidget(row, 3)
-            if isinstance(axis_combo, QComboBox) and axis_combo.currentText() == "Y2":
+            if isinstance(axis_combo, QComboBox) and axis_combo.currentText().split(".")[0] == "Y2":
                 return "Y2"
             return "Y"
         return "Y"
@@ -4860,7 +5100,7 @@ class GraphMaker(QMainWindow):
             if data_item is None:
                 continue
 
-            axis_name = "Y2" if isinstance(axis_combo, QComboBox) and axis_combo.currentText() == "Y2" else "Y"
+            axis_name = "Y2" if isinstance(axis_combo, QComboBox) and axis_combo.currentText().split(".")[0] == "Y2" else "Y"
             self.ensure_line_setting(data_item.text().strip())["axis"] = axis_name
 
             if use_item is not None and use_item.checkState() == Qt.Checked and axis_name == "Y2":
@@ -6376,6 +6616,8 @@ class GraphMaker(QMainWindow):
         self.refresh_point_table(row)
 
     def _on_point_marker_ratio_toggled(self, checked):
+        if self._updating_point_details:
+            return
         if checked:
             self._point_marker_locked_aspect = (
                 self.point_marker_height_spin.value()
@@ -6385,11 +6627,15 @@ class GraphMaker(QMainWindow):
         self.save_current_point_setting()
 
     def _on_point_marker_width_changed(self, value):
+        if self._updating_point_details:
+            return
         if self.point_marker_ratio_lock.isChecked():
             blocked = self.point_marker_height_spin.blockSignals(True)
             self.point_marker_height_spin.setValue(float(value) * self._point_marker_locked_aspect)
             self.point_marker_height_spin.blockSignals(blocked)
-            self.save_current_point_setting()
+        # Save only after both dimensions have changed. Saving first refreshes
+        # the editor and replaces the locked ratio with old-height/new-width.
+        self.save_current_point_setting()
 
     def choose_point_edge_color(self):
         row = self.point_table.currentRow()
@@ -6805,10 +7051,14 @@ class GraphMaker(QMainWindow):
             return None
 
         try:
-            return float(text)
-        except ValueError as error:
+            power = re.fullmatch(r"10\s*(?:\^|\*\*)\s*([+-]?\d+(?:\.\d+)?)", text)
+            value = 10.0 ** float(power.group(1)) if power else float(text)
+            if not np.isfinite(value):
+                raise ValueError("Value must be finite")
+            return value
+        except (ValueError, OverflowError) as error:
             raise ValueError(
-                f"{field_name}에는 숫자를 입력하거나 빈칸으로 두세요."
+                f"{field_name}에는 유한한 숫자(예: 1e3 또는 10^3)를 입력하거나 빈칸으로 두세요."
             ) from error
 
     def parse_optional_positive_float(self, line_edit, field_name):
@@ -6817,6 +7067,18 @@ class GraphMaker(QMainWindow):
         if value is not None and value <= 0:
             raise ValueError(f"{field_name}은 0보다 커야 합니다.")
         return value
+
+    def parse_log_tick_values(self, line_edit, field_name):
+        text = line_edit.text().strip()
+        if not text:
+            return None
+        values = []
+        for token in re.split(r"[,;\s]+", text):
+            value = self.parse_optional_float(QLineEdit(token), field_name)
+            if value is None or value <= 0:
+                raise ValueError(f"{field_name}: 눈금 값은 0보다 큰 유한한 숫자여야 합니다.")
+            values.append(value)
+        return sorted(set(values))
 
     # =========================================================================
     # 그래프 생성
@@ -6831,20 +7093,26 @@ class GraphMaker(QMainWindow):
         legend_on=self.legend_show_on_radio.isChecked(); legend_frame_on=self.legend_frame_on_radio.isChecked(); legend_location=self.legend_position_combo.currentText()
         error_line_width=float(self.error_line_width_spin.value()); error_cap_width=float(self.error_cap_width_spin.value()); error_cap_on=self.error_cap_on_radio.isChecked(); error_cap_size=float(self.error_cap_size_spin.value())
         axis_line_width=float(self.axis_line_width_spin.value()); axis_font_family=self.axis_font_combo.currentText().strip(); axis_font_family=None if axis_font_family=="Default" else axis_font_family
-        tick_mode=self.tick_mode_combo.currentText(); tick_width=float(self.tick_width_spin.value()); tick_length=cm_to_points(self.tick_length_spin.value()); minor_ticks_on=self.minor_tick_combo.currentText()=="On"
+        tick_mode=self.tick_mode_combo.currentText(); tick_width=axis_line_width; tick_length=cm_to_points(self.tick_length_spin.value()); minor_ticks_on=self.minor_tick_combo.currentText()=="On"
         x_decimals = None if self.x_decimals_spin.value() < 0 else int(self.x_decimals_spin.value())
         y_decimals = None if self.y_decimals_spin.value() < 0 else int(self.y_decimals_spin.value())
         y2_decimals = (None if self.y2_decimals_spin.value() < 0 else int(self.y2_decimals_spin.value())) if y2_on else None
+        x_log_on = self.x_log_on_radio.isChecked() and self.x_log_widget.isEnabled()
+        y_log_on = self.y_log_on_radio.isChecked()
+        y2_log_on = self.y2_log_on_radio.isChecked() and y2_on
 
         try:
             x_min=self.parse_optional_float(self.x_min_edit,"X min"); x_max=self.parse_optional_float(self.x_max_edit,"X max")
             y_min=self.parse_optional_float(self.y_min_edit,"Y min"); y_max=self.parse_optional_float(self.y_max_edit,"Y max")
             y2_min=self.parse_optional_float(self.y2_min_edit,"Y2 min") if y2_on else None; y2_max=self.parse_optional_float(self.y2_max_edit,"Y2 max") if y2_on else None
             origin_x=self.parse_optional_float(self.origin_x_edit,"Origin X"); origin_y=self.parse_optional_float(self.origin_y_edit,"Origin Y")
-            major_x_step=self.parse_optional_positive_float(self.axis_x_major_step_edit,"X step"); major_y_step=self.parse_optional_positive_float(self.axis_y_major_step_edit,"Y step")
-            major_y2_step=self.parse_optional_positive_float(self.axis_y2_major_step_edit,"Y2 step") if y2_on else None
+            major_x_step=None if x_log_on else self.parse_optional_positive_float(self.axis_x_major_step_edit,"X step"); major_y_step=None if y_log_on else self.parse_optional_positive_float(self.axis_y_major_step_edit,"Y step")
+            major_y2_step=self.parse_optional_positive_float(self.axis_y2_major_step_edit,"Y2 step") if y2_on and not y2_log_on else None
+            x_log_tick_values = self.parse_log_tick_values(self.axis_x_log_values_edit, "X tick values") if x_log_on else None
+            y_log_tick_values = self.parse_log_tick_values(self.axis_y_log_values_edit, "Y1 tick values") if y_log_on else None
+            y2_log_tick_values = self.parse_log_tick_values(self.axis_y2_log_values_edit, "Y2 tick values") if y2_log_on else None
             if tick_mode=="Custom" and minor_ticks_on:
-                minor_x_step=self.parse_optional_positive_float(self.axis_x_minor_step_edit,"Minor X step"); minor_y_step=self.parse_optional_positive_float(self.axis_y_minor_step_edit,"Minor Y step"); minor_y2_step=self.parse_optional_positive_float(self.axis_y2_minor_step_edit,"Minor Y2 step") if y2_on else None
+                minor_x_step=None if x_log_on else self.parse_optional_positive_float(self.axis_x_minor_step_edit,"Minor X step"); minor_y_step=None if y_log_on else self.parse_optional_positive_float(self.axis_y_minor_step_edit,"Minor Y step"); minor_y2_step=self.parse_optional_positive_float(self.axis_y2_minor_step_edit,"Minor Y2 step") if y2_on and not y2_log_on else None
             else: minor_x_step=minor_y_step=minor_y2_step=None
         except ValueError as error: self.show_error(error); return
 
@@ -6864,7 +7132,7 @@ class GraphMaker(QMainWindow):
 
         try:
             design_settings=self.get_design_settings(); text_styles=self.get_text_styles(); error_label_settings=self.get_error_label_settings(y_data); point_settings=self.get_point_settings(); area_lines,area_regions=self.get_area_settings()
-            data_dict=load_datasets(file_name=file_name,sheet_name=sheet_name,header_row=header_row,x_data=x_data,y_data=y_data,legend_labels=legend_labels)
+            data_dict=load_datasets(file_name=file_name,sheet_name=sheet_name,header_row=header_row,x_data=x_data,y_data=y_data,legend_labels=legend_labels,series_x_data=self.get_series_x_data())
 
             # Remove prior twinx axes before creating a fresh secondary axis.
             for extra_ax in list(self.figure.axes[1:]): extra_ax.remove()
@@ -6879,6 +7147,8 @@ class GraphMaker(QMainWindow):
                 axis_line_width=axis_line_width,axis_font_family=axis_font_family,text_styles=text_styles,text_spacing=design_settings["text_spacing"],
                 major_x_step=major_x_step,major_y_step=major_y_step,major_y2_step=major_y2_step,
                 x_decimals=x_decimals,y_decimals=y_decimals,y2_decimals=y2_decimals,
+                x_log_on=x_log_on,y_log_on=y_log_on,y2_log_on=y2_log_on,
+                x_log_tick_values=x_log_tick_values,y_log_tick_values=y_log_tick_values,y2_log_tick_values=y2_log_tick_values,
                 tick_mode=tick_mode,tick_width=tick_width,tick_length=tick_length,
                 minor_ticks_on=minor_ticks_on,minor_x_step=minor_x_step,minor_y_step=minor_y_step,minor_y2_step=minor_y2_step,
             )
@@ -8291,6 +8561,7 @@ class LineBarGraphMaker(base.GraphMaker):
 
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
+        self.figure._apply_axis_spacing = self._apply_axis_spacing
 
         self._install_fit_to_window_preview()
         self._build_preview_guide_controls()
@@ -8305,6 +8576,7 @@ class LineBarGraphMaker(base.GraphMaker):
         self._build_integrated_bar_controls()
         self._make_line_page_scrollable()
         self._install_plot_type_column()
+        self._install_series_x_column()
         self.update_line_series_list()
         self._install_wheel_value_guard()
         self._apply_interface_polish()
@@ -8583,10 +8855,15 @@ class LineBarGraphMaker(base.GraphMaker):
                 continue
             signal = None
             if isinstance(widget, QLineEdit) and not widget.isReadOnly():
+                # The spin box emits its committed value. Watching its embedded
+                # text editor would snapshot/reload a half-entered number.
+                if isinstance(widget.parentWidget(), QtWidgets.QAbstractSpinBox):
+                    continue
                 signal = widget.textChanged
             elif isinstance(widget, QComboBox):
                 signal = widget.currentTextChanged
             elif isinstance(widget, (QDoubleSpinBox, QSpinBox)):
+                widget.setKeyboardTracking(False)
                 signal = widget.valueChanged
             elif isinstance(widget, QtWidgets.QAbstractButton):
                 if widget.text().strip() in {
@@ -8647,6 +8924,15 @@ class LineBarGraphMaker(base.GraphMaker):
     def _commit_live_change(self) -> None:
         if getattr(self, "_history_restoring", False):
             return
+        focused = QApplication.focusWidget()
+        spin = focused.parentWidget() if isinstance(focused, QLineEdit) else focused
+        if isinstance(spin, (QDoubleSpinBox, QSpinBox)):
+            committed_text = spin.prefix() + spin.textFromValue(spin.value()) + spin.suffix()
+            if spin.lineEdit().text() != committed_text:
+                # A timer from an earlier change can still fire during typing.
+                # Wait for Enter/focus-out instead of flushing old model values.
+                self._live_plot_timer.start()
+                return
         current = self._history_snapshot()
         previous = getattr(self, "_history_current", None)
         if previous is None:
@@ -8679,6 +8965,7 @@ class LineBarGraphMaker(base.GraphMaker):
             saved_x = str(data.get("x_data", ""))
             if self.x_combo.findText(saved_x) >= 0:
                 self.x_combo.setCurrentText(saved_x)
+            self._restore_additional_x_data(data.get("additional_x_data", []))
             self._restore_y_table_state(data.get("y_rows", []))
             self.sync_y2_from_data_table()
             self._restore_chart_state(snapshot.get("chart", {}))
@@ -8870,6 +9157,14 @@ class LineBarGraphMaker(base.GraphMaker):
         y2_label = float(self.y2_label_region_spin.value()) if y2_on else 0.0
 
         # Canvas X boundaries, from the left edge toward the right edge.
+        extents = getattr(self, "_axis_text_extents_cm", {})
+        y_values += extents.get("y", (0.0, 0.0))[0]
+        y_label += extents.get("y", (0.0, 0.0))[1]
+        x_values += extents.get("x", (0.0, 0.0))[0]
+        x_label += extents.get("x", (0.0, 0.0))[1]
+        if y2_on:
+            y2_values += extents.get("y2", (0.0, 0.0))[0]
+            y2_label += extents.get("y2", (0.0, 0.0))[1]
         x = 0.0
         x_guides = []
         x_measurements = []
@@ -9227,6 +9522,9 @@ class LineBarGraphMaker(base.GraphMaker):
         file_name = self.file_edit.text().strip()
         sheet_name = self.sheet_combo.currentText().strip()
         x_data = self.x_combo.currentText().strip()
+        selected_y, _ = self.get_selected_y_data()
+        series_x = self.get_series_x_data()
+        x_columns = list(dict.fromkeys(series_x.get(name) or x_data for name in selected_y)) or [x_data]
         if not file_name or not sheet_name or not x_data or not hasattr(base, "pd"):
             return None
         try:
@@ -9234,15 +9532,15 @@ class LineBarGraphMaker(base.GraphMaker):
                 file_name,
                 sheet_name=sheet_name,
                 header=int(self.header_spin.value()) - 1,
-                usecols=lambda column: str(column).strip() == x_data,
+                usecols=lambda column: str(column).strip() in x_columns,
             )
             df.columns = [
                 str(column).strip() if base.pd.notna(column) else column
                 for column in df.columns
             ]
-            if x_data not in df.columns:
+            if any(column not in df.columns for column in x_columns):
                 return None
-            return df[x_data]
+            return base.pd.concat([df[column] for column in x_columns], ignore_index=True)
         except Exception:
             return None
 
@@ -9314,6 +9612,7 @@ class LineBarGraphMaker(base.GraphMaker):
         else:
             # Reapply the Tick master/custom/minor logic for this control.
             self.update_axis_tick_option_states()
+        self.update_axis_scale_option_states()
 
     def _x_axis_state(self) -> dict[str, Any]:
         if not hasattr(self, "x_axis_type_combo"):
@@ -9363,6 +9662,7 @@ class LineBarGraphMaker(base.GraphMaker):
         x_data,
         y_data,
         legend_labels=None,
+        series_x_data=None,
     ):
         """Load a string/categorical X column and encode categories as 0..N-1."""
         if not hasattr(base, "pd"):
@@ -9384,8 +9684,15 @@ class LineBarGraphMaker(base.GraphMaker):
         if len(y_data) != len(legend_labels):
             raise ValueError("Y 데이터와 범례 레이블의 개수가 같아야 합니다.")
 
-        row_labels = df[x_data].map(self._category_text)
-        unique_labels = list(dict.fromkeys(label for label in row_labels if label != ""))
+        x_columns = list(dict.fromkeys((series_x_data or {}).get(name) or x_data for name in y_data))
+        labels_by_column = {}
+        for column in x_columns:
+            if column not in df.columns:
+                raise ValueError(f"X 데이터 '{column}'를 찾을 수 없습니다.")
+            labels_by_column[column] = df[column].map(self._category_text)
+        unique_labels = list(dict.fromkeys(
+            label for labels in labels_by_column.values() for label in labels if label != ""
+        ))
         order_mode = self.x_category_order_combo.currentText()
         if order_mode == "Ascending":
             unique_labels = sorted(unique_labels, key=lambda label: label.casefold())
@@ -9395,7 +9702,6 @@ class LineBarGraphMaker(base.GraphMaker):
             )
 
         mapping = {label: float(index) for index, label in enumerate(unique_labels)}
-        x_positions = row_labels.map(mapping)
         self._categorical_labels = unique_labels
         self._resolved_x_axis_type = "Categorical"
 
@@ -9404,6 +9710,8 @@ class LineBarGraphMaker(base.GraphMaker):
             if y_name not in df.columns:
                 raise ValueError(f"Y 데이터 '{y_name}'를 찾을 수 없습니다.")
             y_values = pd.to_numeric(df[y_name], errors="coerce")
+            column = (series_x_data or {}).get(y_name) or x_data
+            x_positions = labels_by_column[column].map(mapping)
             display_label = str(legend_name).strip() or str(y_name)
 
             # Sorting by encoded position makes Line/Scatter follow the selected
@@ -9411,7 +9719,8 @@ class LineBarGraphMaker(base.GraphMaker):
             position_array = pd.to_numeric(
                 x_positions, errors="coerce"
             ).to_numpy(dtype=float)
-            order = np.argsort(position_array, kind="stable")
+            valid_rows = np.flatnonzero(np.isfinite(position_array) & np.isfinite(y_values))
+            order = valid_rows[np.argsort(position_array[valid_rows], kind="stable")]
             data_dict[y_name] = {
                 "x": x_positions.iloc[order].reset_index(drop=True),
                 "y": y_values.iloc[order].reset_index(drop=True),
@@ -9612,7 +9921,7 @@ class LineBarGraphMaker(base.GraphMaker):
                 control.setEnabled(tick_on)
 
         if hasattr(self, "tick_width_spin"):
-            self.tick_width_spin.setEnabled(tick_on and custom)
+            self.tick_width_spin.setEnabled(False)
         if hasattr(self, "tick_length_spin"):
             self.tick_length_spin.setEnabled(tick_on)
         if hasattr(self, "axis_x_minor_step_edit"):
@@ -9629,6 +9938,7 @@ class LineBarGraphMaker(base.GraphMaker):
             self.axis_y2_minor_step_edit.setEnabled(
                 tick_on and custom and minor_on and y2_on
             )
+        self.update_axis_scale_option_states()
 
     def _apply_tick_master_visibility(self) -> None:
         """Apply independent X/Y/Y2 tick visibility without hiding labels."""
@@ -9651,7 +9961,7 @@ class LineBarGraphMaker(base.GraphMaker):
         }.get(direction_text, "out")
 
         if custom:
-            major_width = float(self.tick_width_spin.value())
+            major_width = float(self.axis_line_width_spin.value())
             x_major_length = cm_to_points(self.tick_length_spin.value())
             y_major_length = cm_to_points(self.tick_length_spin.value())
             y2_major_length = cm_to_points(self.tick_length_spin.value())
@@ -9660,12 +9970,12 @@ class LineBarGraphMaker(base.GraphMaker):
             y_minor_length = max(0.0, y_major_length * 0.5)
             y2_minor_length = max(0.0, y2_major_length * 0.5)
         else:
-            major_width = DEFAULT_TICK_WIDTH
+            major_width = float(self.axis_line_width_spin.value())
             x_major_length = cm_to_points(self.tick_length_spin.value())
             y_major_length = cm_to_points(self.tick_length_spin.value())
             y2_major_length = cm_to_points(self.tick_length_spin.value())
-            x_minor_width = DEFAULT_TICK_WIDTH
-            y_minor_width = DEFAULT_TICK_WIDTH
+            x_minor_width = major_width
+            y_minor_width = major_width
             x_minor_length = x_major_length * 0.5
             y_minor_length = y_major_length * 0.5
             y2_minor_length = y2_major_length * 0.5
@@ -10146,9 +10456,57 @@ class LineBarGraphMaker(base.GraphMaker):
     def refresh_columns(self):
         previous = self._capture_plot_type_state()
         previous.update(self._pending_plot_types)
+        previous_x = {
+            self.y_table.item(row, 1).text().strip(): self.y_table.cellWidget(row, 3).currentText()
+            for row in range(self.y_table.rowCount())
+            if self.y_table.item(row, 1) is not None and isinstance(self.y_table.cellWidget(row, 3), QComboBox)
+        }
         super().refresh_columns()
         self._install_plot_type_column(previous)
+        for combo in self._additional_x_combos:
+            selected = combo.currentText()
+            blocked = combo.blockSignals(True)
+            combo.clear()
+            combo.addItems([self.x_combo.itemText(i) for i in range(self.x_combo.count())])
+            combo.setCurrentText(selected)
+            combo.blockSignals(blocked)
+        self._install_series_x_column(previous_x)
         self.update_line_series_list()
+
+    def _install_series_x_column(self, saved=None):
+        table = self.y_table
+        table.setHorizontalHeaderItem(3, QTableWidgetItem("Type"))
+        count = len(self._additional_x_combos) + 1
+        choices = [f"Y{side}.{index}" for index in range(1, count + 1) for side in (1, 2)] if count > 1 else ["Y1", "Y2"]
+        for row in range(table.rowCount()):
+            item = table.item(row, 1)
+            if item is None:
+                continue
+            combo = table.cellWidget(row, 3)
+            if not isinstance(combo, QComboBox):
+                continue
+            previous = (saved or {}).get(item.text().strip(), combo.currentText()) or "Y1"
+            side = previous.split(".")[0]
+            if count > 1 and "." not in previous:
+                previous += ".1"
+            if count == 1:
+                previous = side
+            blocked = combo.blockSignals(True)
+            combo.clear()
+            combo.addItems(choices)
+            combo.setCurrentText(previous if previous in choices else choices[0])
+            combo.blockSignals(blocked)
+            combo.setToolTip("Y1 = left axis; Y2 = right axis. After adding X data, the suffix selects its number (Y1.2 uses X data 2 on the left axis).")
+            if not combo.property("seriesXConnected"):
+                combo.currentIndexChanged.connect(self._on_series_x_changed)
+                combo.setProperty("seriesXConnected", True)
+        self.sync_y2_from_data_table()
+        if getattr(self, "_history_installed", False):
+            self._connect_live_history_widgets()
+
+    def _on_series_x_changed(self, *_args):
+        self._update_x_axis_type_states()
+        self._mark_project_changed()
 
     def get_plot_type_for_source(self, source_name: str) -> str:
         for row in range(self.y_table.rowCount()):
@@ -10184,7 +10542,7 @@ class LineBarGraphMaker(base.GraphMaker):
             rows.append({
                 "source": source,
                 "label": label,
-                "y_type": "Y2" if y_type == "Y2" else "Y1",
+                "y_type": "Y2" if y_type.split(".")[0] == "Y2" else "Y1",
                 "plot_type": self._migrate_plot_type(plot_type),
             })
         return rows
@@ -10671,6 +11029,18 @@ class LineBarGraphMaker(base.GraphMaker):
         source = self.get_current_line_source()
         plot_type = self.get_plot_type_for_source(source) if source else "Line"
         is_bar = self._is_bar_type(plot_type)
+        is_scatter = plot_type == "Scatter"
+        if is_scatter and self.line_marker_combo.currentText() == "None":
+            # Rendering already defaults Scatter to Circle. Show the same
+            # shape in the editor so its size and stroke controls are usable.
+            blocked = self.line_marker_combo.blockSignals(True)
+            self.line_marker_combo.setCurrentText("Circle")
+            self.line_marker_combo.blockSignals(blocked)
+            if source:
+                self.ensure_line_setting(source)["marker"] = "Circle"
+        none_index = self.line_marker_combo.findText("None")
+        if none_index >= 0:
+            self.line_marker_combo.model().item(none_index).setEnabled(not is_scatter)
 
         line_widgets = [
             self.line_color_button,
@@ -10708,6 +11078,7 @@ class LineBarGraphMaker(base.GraphMaker):
             group = getattr(self, group_name, None)
             if group is not None:
                 group.setVisible(not is_bar)
+        self.line_style_group.setEnabled(not is_scatter and not is_bar)
         self._update_bar_geometry_option_states()
 
     def save_current_line_setting(self, *_args):
@@ -11457,6 +11828,94 @@ class LineBarGraphMaker(base.GraphMaker):
             self.ax2.set_ylabel(self.y2_axis_edit.text().strip(), labelpad=y2_label_pad)
             self.ax2.yaxis.label.set_in_layout(True)
             self.ax2.yaxis.label.set_visible(True)
+        self._apply_axis_spacing()
+        # Text occupies its own space in addition to the requested gaps.
+        # Rebuild the canvas without changing the physical plot dimensions.
+        self.apply_design_settings(self.get_design_settings())
+
+    @staticmethod
+    def _axis_value_box(axis, renderer):
+        """Measure only the value labels actually displayed inside the limits."""
+        low, high = sorted(axis.get_view_interval())
+        boxes = []
+        for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
+            location = tick.get_loc()
+            if location < low and not np.isclose(location, low, rtol=1e-10, atol=0):
+                continue
+            if location > high and not np.isclose(location, high, rtol=1e-10, atol=0):
+                continue
+            for label in (tick.label1, tick.label2):
+                if label.get_visible() and label.get_text():
+                    boxes.append(label.get_window_extent(renderer))
+        return mpl.transforms.Bbox.union(boxes) if boxes else None
+
+    def _apply_axis_spacing(self):
+        """Set physical gaps between the axis, value text, and title edges."""
+        spacing = getattr(self, "_axis_spacing_cm", None)
+        if not spacing:
+            return
+        axes = [("x", self.ax.xaxis, self.ax, "bottom"),
+                ("y", self.ax.yaxis, self.ax, "left")]
+        if getattr(self, "ax2", None) is not None:
+            axes.append(("y2", self.ax2.yaxis, self.ax2, "right"))
+        dpi = float(self.figure.dpi)
+        px_per_cm = dpi / 2.54
+        px_per_pt = dpi / 72.0
+        for key, axis, target, side in axes:
+            data_gap, label_gap = spacing[key]
+            target.tick_params(axis="x" if key == "x" else "y", which="both", pad=cm_to_points(data_gap))
+            axis.labelpad = cm_to_points(label_gap)
+        self.canvas.draw()
+        renderer = self.canvas.get_renderer()
+        # Tick padding is relative to the marker center/length. Include stroke
+        # edges and compensate for math-text alignment using measured bounds.
+        for key, axis, target, side in axes:
+            box = self._axis_value_box(axis, renderer)
+            if box is None:
+                continue
+            coordinate = 1 if key == "x" else 0
+            sign = 1 if side == "right" else -1
+            spine = target.spines[side]
+            spine_points = spine.get_transform().transform(spine.get_path().vertices)
+            spine_edge = spine_points[0][coordinate]
+            outer_edge = sign * spine_edge + (spine.get_linewidth() * px_per_pt / 2 if spine.get_visible() else 0)
+            for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
+                line = tick.tick2line if side == "right" else tick.tick1line
+                if not line.get_visible() or line.get_markersize() <= 0:
+                    continue
+                point = line.get_transform().transform(line.get_xydata())[0][coordinate]
+                fraction = {"in": 0, "out": 1, "inout": 0.5}.get(tick.get_tickdir(), 1)
+                edge = sign * point + (line.get_markersize() * fraction + line.get_markeredgewidth() / 2) * px_per_pt
+                outer_edge = max(outer_edge, edge)
+            near_edge = -box.y1 if key == "x" else box.x0 if side == "right" else -box.x1
+            correction_pt = (spacing[key][0] * px_per_cm - (near_edge - outer_edge)) / px_per_pt
+            for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
+                tick.set_pad(tick.get_pad() + correction_pt)
+            # Persist the corrected padding for ticks created on later draws.
+            target.tick_params(axis="x" if key == "x" else "y", which="both",
+                               pad=cm_to_points(spacing[key][0]) + correction_pt)
+        self.canvas.draw()
+        renderer = self.canvas.get_renderer()
+        for key, axis, target, side in axes:
+            box = self._axis_value_box(axis, renderer)
+            label = axis.label
+            if box is None or not label.get_visible() or not label.get_text():
+                continue
+            label_box = label.get_window_extent(renderer)
+            gap = (box.y0 - label_box.y1 if key == "x" else
+                   label_box.x0 - box.x1 if side == "right" else box.x0 - label_box.x1)
+            axis.labelpad += (spacing[key][1] * px_per_cm - gap) / px_per_pt
+        self.canvas.draw()
+        renderer = self.canvas.get_renderer()
+        extents = {}
+        for key, axis, target, side in axes:
+            box = self._axis_value_box(axis, renderer)
+            label_box = axis.label.get_window_extent(renderer) if axis.label.get_visible() and axis.label.get_text() else None
+            extents[key] = (
+                (box.height if key == "x" else box.width) / px_per_cm if box is not None else 0.0,
+                (label_box.height if key == "x" else label_box.width) / px_per_cm if label_box is not None else 0.0,
+            )
+        self._axis_text_extents_cm = extents
 
     def _keep_axis_labels_inside_canvas(self) -> None:
         """No geometry mutation in exact region mode.
@@ -11616,6 +12075,10 @@ class LineBarGraphMaker(base.GraphMaker):
             upper_values.extend(np.maximum(y0, y1).tolist())
 
         if left_values and right_values:
+            if axis.get_xscale() == "log":
+                left_values = [value for value in left_values if value > 0]
+                right_values = [value for value in right_values if value > 0]
+        if left_values and right_values:
             current_left, current_right = axis.get_xlim()
             x_min_blank = self._line_edit_is_blank(getattr(self, "x_min_edit", None))
             x_max_blank = self._line_edit_is_blank(getattr(self, "x_max_edit", None))
@@ -11625,6 +12088,9 @@ class LineBarGraphMaker(base.GraphMaker):
             )
 
         current_min, current_max = axis.get_ylim()
+        if axis.get_yscale() == "log":
+            lower_values = [value for value in lower_values if value > 0] or [current_min]
+            upper_values = [value for value in upper_values if value > 0] or [current_max]
         is_y2 = axis is getattr(self, "ax2", None)
         min_widget = getattr(self, "y2_min_edit" if is_y2 else "y_min_edit", None)
         max_widget = getattr(self, "y2_max_edit" if is_y2 else "y_max_edit", None)
@@ -13885,7 +14351,7 @@ def main():
     launcher_class = getattr(base, "ProjectLauncher", None)
     launcher = None
 
-    # A .cbj passed by Windows file association opens directly. Normal launches
+    # A .cbj passed as a command-line argument opens directly. Normal launches
     # retain the New/Open/Recent project launcher.
     if command_line_project is None and launcher_class is not None:
         launcher = launcher_class()

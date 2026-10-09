@@ -1,7 +1,20 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
-cd /d "%~dp0" || goto :error_root
+
+rem Git pull can replace this file. Run a temporary copy so cmd keeps reading
+rem the same script even when the repository version changes during the pull.
+if /I "%~1"=="--upload-worker" goto :upload_worker
+set "UPLOAD_WORKER=%TEMP%\graph-maker-upload-%RANDOM%-%RANDOM%.bat"
+copy /Y "%~f0" "%UPLOAD_WORKER%" >nul
+if errorlevel 1 goto :error_worker
+cmd /d /c ""%UPLOAD_WORKER%" --upload-worker "%~dp0""
+set "UPLOAD_EXIT_CODE=%ERRORLEVEL%"
+del /Q "%UPLOAD_WORKER%" >nul 2>&1
+exit /b %UPLOAD_EXIT_CODE%
+
+:upload_worker
+cd /d "%~2" || goto :error_root
 
 echo === Current Git status ===
 git status
@@ -74,6 +87,9 @@ goto :failed
 
 :error_root
 echo [ERROR] Could not open the project folder.
+goto :failed
+:error_worker
+echo [ERROR] Could not create a temporary upload script.
 goto :failed
 :error_status
 echo [ERROR] git status failed.

@@ -9,13 +9,6 @@ env/
 .env.*
 build/
 dist/
-dist_update/
-build_installer/
-dist_installer/
-build_release/
-dist_release/
-dist_debug/
-*.spec
 
 # Python/test/tool caches
 .pytest_cache/
