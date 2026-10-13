@@ -110,3 +110,9 @@ git push
 ### Editable PowerPoint export
 
 The default Export format is PPTX. It creates one slide at the graph canvas size with editable vector shapes and centered text boxes, using the original point sizes without SVG compensation. No Ungroup is needed. Raster images and gradients remain images; math expressions are vector outlines. Native PowerPoint hatch fills may differ from Matplotlib patterns. PowerPoint slide dimensions must be 2.54–142.24 cm per side. Install the updated requirements (including python-pptx) when updating an existing environment.
+
+### Total size or plot size
+
+New projects default to Fixed total size (15 × 10 cm). Set Total width/height, then click Plot: axis text is measured and the plot area fits inside that exact body canvas, excluding the legend. Font sizes and line widths stay unchanged. Outer margins remain configurable; Advanced size settings reveals axis spacing. Fixed plot size retains the former behavior of enlarging the canvas around a fixed plot rectangle. Projects saved before this feature open in Fixed plot size. If text or legends cannot fit, increase total size or adjust fonts, spacing or legend columns.
+
+Total Canvas Size (excluding legend) reports the graph body size. Legend overflow adds space around the body without shrinking it or changing legend columns. The resulting export/slide can be larger than the displayed body size. PPTX legends are separate Legend groups for easy repositioning.

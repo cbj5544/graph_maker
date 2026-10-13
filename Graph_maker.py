@@ -679,12 +679,15 @@ class GradientColorDialog(QtWidgets.QDialog):
         palette_form = QFormLayout(palette_group)
         self.palette_combo = QComboBox()
         populate_sequential_palette_combo(self.palette_combo)
+        palette_index = self.palette_combo.findData(spec.get("palette_name"))
+        if palette_index >= 0:
+            self.palette_combo.setCurrentIndex(palette_index)
         self.palette_position_spin = QDoubleSpinBox()
         self.palette_position_spin.setRange(0.0, 100.0)
         self.palette_position_spin.setDecimals(1)
         self.palette_position_spin.setSingleStep(5.0)
         self.palette_position_spin.setSuffix(" %")
-        self.palette_position_spin.setValue(80.0)
+        self.palette_position_spin.setValue(float(spec.get("palette_position", 80.0)))
         palette_position_widget = QWidget()
         palette_position_layout = QHBoxLayout(palette_position_widget)
         palette_position_layout.setContentsMargins(0, 0, 0, 0)
@@ -914,12 +917,17 @@ class GradientColorDialog(QtWidgets.QDialog):
             )
 
     def result_spec(self):
+        palette_state = {
+            "palette_name": selected_sequential_palette(self.palette_combo),
+            "palette_position": float(self.palette_position_spin.value()),
+        }
         stops = normalize_gradient_stops(self.stops)
         percent_stops = gradient_stops_to_percent(stops)
         start_color = stops[0][1]
         end_color = stops[-1][1]
         if self.gradient_radio.isChecked():
             return {
+                **palette_state,
                 "mode": "gradient",
                 "color": start_color,
                 "start_color": start_color,
@@ -928,6 +936,7 @@ class GradientColorDialog(QtWidgets.QDialog):
                 "direction": self.direction_combo.currentText(),
             }
         return {
+            **palette_state,
             "mode": "solid",
             "color": self.solid_color,
             "start_color": self.solid_color,
@@ -2158,7 +2167,7 @@ class GraphMaker(QMainWindow):
             "Bottom Center",
             "Bottom Right",
             "Above Graph",
-            "Left of Graph",
+            "Right of Graph",
         ])
         self.legend_position_combo.setCurrentText("Top Right")
 
@@ -3411,7 +3420,21 @@ class GraphMaker(QMainWindow):
             spin.setSuffix(" cm")
             return spin
 
+        size_group = QGroupBox("Graph size")
+        size_form = QFormLayout(size_group)
+        self.graph_size_mode_combo = QComboBox()
+        self.graph_size_mode_combo.addItems(["Fixed total size", "Fixed plot size"])
+        self.total_width_spin = make_cm_spin(15.0, 2.54, 142.24, 0.1)
+        self.total_height_spin = make_cm_spin(10.0, 2.54, 142.24, 0.1)
+        size_form.addRow("Size mode", self.graph_size_mode_combo)
+        size_form.addRow("Total width", self.total_width_spin)
+        size_form.addRow("Total height", self.total_height_spin)
+        design_layout.addWidget(size_group)
+        self.advanced_size_check = QtWidgets.QCheckBox("Advanced size settings")
+        design_layout.addWidget(self.advanced_size_check)
+
         plot_group = QGroupBox("Plot area size")
+        self.plot_size_group = plot_group
         plot_form = QFormLayout(plot_group)
         self.plot_area_width_spin = make_cm_spin(20.0, 0.1, 500.0, 0.1)
         self.plot_area_height_spin = make_cm_spin(15.0, 0.1, 500.0, 0.1)
@@ -3454,6 +3477,7 @@ class GraphMaker(QMainWindow):
         design_layout.addWidget(self.y2_region_group)
 
         top_group = QGroupBox("Title area")
+        self.title_size_group = top_group
         top_form = QFormLayout(top_group)
         self.title_region_height_spin = make_cm_spin(1.00, 0.0, 20.0, 0.05)
         top_form.addRow("Reserved height", self.title_region_height_spin)
@@ -3462,23 +3486,20 @@ class GraphMaker(QMainWindow):
         # ---------------------------------------------------------------------
         # Outer canvas margins (cm)
         # ---------------------------------------------------------------------
-        # These margins enlarge the canvas outside the reserved axis regions.
-        # They never reduce the physical Plot area size.  The small default
-        # right margin prevents the last X tick label from being clipped when
-        # Y2 is disabled and therefore reserves no right-side axis region.
+        # Optional outer padding; all four sides default to zero.
         outer_margin_group = QGroupBox("Canvas outer margins")
         outer_margin_form = QFormLayout(outer_margin_group)
-        self.outer_left_margin_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
-        self.outer_right_margin_spin = make_cm_spin(0.30, 0.0, 20.0, 0.05)
-        self.outer_top_margin_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
-        self.outer_bottom_margin_spin = make_cm_spin(0.20, 0.0, 20.0, 0.05)
+        self.outer_left_margin_spin = make_cm_spin(0.00, 0.0, 20.0, 0.05)
+        self.outer_right_margin_spin = make_cm_spin(0.00, 0.0, 20.0, 0.05)
+        self.outer_top_margin_spin = make_cm_spin(0.00, 0.0, 20.0, 0.05)
+        self.outer_bottom_margin_spin = make_cm_spin(0.00, 0.0, 20.0, 0.05)
         outer_margin_form.addRow("Left", self.outer_left_margin_spin)
         outer_margin_form.addRow("Right", self.outer_right_margin_spin)
         outer_margin_form.addRow("Top", self.outer_top_margin_spin)
         outer_margin_form.addRow("Bottom", self.outer_bottom_margin_spin)
         design_layout.addWidget(outer_margin_group)
 
-        canvas_group = QGroupBox("Base size from Design regions")
+        canvas_group = QGroupBox("Canvas size")
         canvas_form = QFormLayout(canvas_group)
         self.calculated_canvas_width_label = QLabel("-")
         self.calculated_canvas_height_label = QLabel("-")
@@ -3493,6 +3514,7 @@ class GraphMaker(QMainWindow):
             "includes visible overflow from legends, labels, and PowerPoint text compensation. "
             "The Plot area keeps its exact physical Width/Height and never shrinks."
         )
+        self.geometry_note = geometry_note
         geometry_note.setWordWrap(True)
         geometry_note.setStyleSheet("color: #666666;")
         design_layout.addWidget(geometry_note)
@@ -3568,6 +3590,7 @@ class GraphMaker(QMainWindow):
 
         # Exact region geometry replaces Auto / Tight / Custom margins.
         self._design_region_spins = [
+            self.total_width_spin, self.total_height_spin,
             self.plot_area_width_spin, self.plot_area_height_spin,
             self.x_values_region_spin, self.x_label_region_spin,
             self.y_values_region_spin, self.y_label_region_spin,
@@ -3585,7 +3608,10 @@ class GraphMaker(QMainWindow):
             self.y2_tick_region_spin,
         ):
             self.tick_length_spin.valueChanged.connect(legacy_tick_spin.setValue)
+        self.graph_size_mode_combo.currentTextChanged.connect(self._update_size_mode_controls)
+        self.advanced_size_check.toggled.connect(self._update_size_mode_controls)
         self.y2_region_group.setEnabled(self.y2_on_radio.isChecked())
+        self._update_size_mode_controls()
         self._update_calculated_canvas_size()
 
         design_layout.addStretch(1)
@@ -3849,7 +3875,7 @@ class GraphMaker(QMainWindow):
                     state[name] = {"type": "double", "value": float(widget.value())}
                 elif isinstance(widget, QSpinBox):
                     state[name] = {"type": "spin", "value": int(widget.value())}
-                elif isinstance(widget, QRadioButton):
+                elif isinstance(widget, (QRadioButton, QtWidgets.QCheckBox)):
                     state[name] = {"type": "radio", "value": bool(widget.isChecked())}
                 elif isinstance(widget, QTabWidget):
                     state[name] = {"type": "tabwidget", "value": int(widget.currentIndex())}
@@ -3865,6 +3891,10 @@ class GraphMaker(QMainWindow):
         return state
 
     def _restore_simple_widget_state(self, state):
+        if hasattr(self, "graph_size_mode_combo") and "graph_size_mode_combo" not in (state or {}):
+            previous = self.graph_size_mode_combo.blockSignals(True)
+            self.graph_size_mode_combo.setCurrentText("Fixed plot size")
+            self.graph_size_mode_combo.blockSignals(previous)
         for name, info in (state or {}).items():
             widget = getattr(self, name, None)
             if widget is None or not isinstance(info, dict):
@@ -3876,6 +3906,8 @@ class GraphMaker(QMainWindow):
                     widget.setText("" if value is None else str(value))
                 elif isinstance(widget, QComboBox):
                     text = "" if value is None else str(value)
+                    if name == "legend_position_combo" and text == "Left of Graph":
+                        text = "Right of Graph"
                     index = widget.findText(text)
                     if index >= 0:
                         widget.setCurrentIndex(index)
@@ -3885,7 +3917,7 @@ class GraphMaker(QMainWindow):
                     widget.setValue(float(value))
                 elif isinstance(widget, QSpinBox):
                     widget.setValue(int(value))
-                elif isinstance(widget, QRadioButton):
+                elif isinstance(widget, (QRadioButton, QtWidgets.QCheckBox)):
                     widget.setChecked(bool(value))
                 elif isinstance(widget, (QTabWidget, QTabBar)):
                     index = int(value)
@@ -3904,6 +3936,9 @@ class GraphMaker(QMainWindow):
                     widget.blockSignals(False)
                 except Exception:
                     pass
+
+        if hasattr(self, "graph_size_mode_combo"):
+            self._update_size_mode_controls()
 
         ribbon = getattr(self, "ribbon_tabs", None)
         stack = getattr(self, "settings_stack", None)
@@ -4331,7 +4366,15 @@ class GraphMaker(QMainWindow):
         try:
             if fmt == "pptx":
                 from pptx_export import export_figure_pptx
-                export_figure_pptx(self.figure, out, transparent=transparent)
+                geometry_state = self._capture_figure_geometry()
+                try:
+                    export_figure_pptx(self.figure, out, transparent=transparent)
+                finally:
+                    self._restore_figure_geometry(geometry_state)
+                    # Export draws at 72 DPI and updates axis-label positions
+                    # and renderer caches. Rebuild both preview and guides at
+                    # preview DPI immediately, including failed exports.
+                    self.canvas.draw()
             elif fmt in {"png", "svg", "pdf"}:
                 if fmt == "svg":
                     # PowerPoint applies different SVG conversions to text
@@ -4554,6 +4597,8 @@ class GraphMaker(QMainWindow):
     def reset_canvas_size(self):
         """Reset exact physical plot/axis regions to publication-friendly defaults."""
         defaults = {
+            "total_width_spin": 15.0,
+            "total_height_spin": 10.0,
             "plot_area_width_spin": 20.0,
             "plot_area_height_spin": 15.0,
             "tick_length_spin": DEFAULT_TICK_LENGTH_CM,
@@ -4564,10 +4609,10 @@ class GraphMaker(QMainWindow):
             "y2_values_region_spin": 0.20,
             "y2_label_region_spin": 0.20,
             "title_region_height_spin": 1.00,
-            "outer_left_margin_spin": 0.20,
-            "outer_right_margin_spin": 0.30,
-            "outer_top_margin_spin": 0.20,
-            "outer_bottom_margin_spin": 0.20,
+            "outer_left_margin_spin": 0.00,
+            "outer_right_margin_spin": 0.00,
+            "outer_top_margin_spin": 0.00,
+            "outer_bottom_margin_spin": 0.00,
         }
         for name, value in defaults.items():
             widget = getattr(self, name, None)
@@ -4624,6 +4669,24 @@ class GraphMaker(QMainWindow):
             return 0.5
         return 1.0
 
+    def _fixed_total_size(self):
+        combo = getattr(self, "graph_size_mode_combo", None)
+        return combo is not None and combo.currentText() == "Fixed total size"
+
+    def _update_size_mode_controls(self, *_args):
+        fixed = self._fixed_total_size()
+        self.total_width_spin.setEnabled(fixed)
+        self.total_height_spin.setEnabled(fixed)
+        self.plot_size_group.setVisible(not fixed)
+        advanced = self.advanced_size_check.isChecked() or not fixed
+        for group in (self.x_region_group, self.y_region_group, self.y2_region_group,
+                      self.title_size_group):
+            group.setVisible(advanced)
+        self.geometry_note.setText(
+            "Size excludes the legend. Axis text fits inside; outside legends add export space."
+            if fixed else "Plot size is fixed. Text, legends and margins enlarge the total canvas.")
+        self._update_calculated_canvas_size()
+
     def _region_geometry_cm(self):
         """Return exact physical regions and the automatically summed canvas size."""
         y2_on = bool(getattr(self, "y2_on_radio", None) and self.y2_on_radio.isChecked())
@@ -4664,11 +4727,18 @@ class GraphMaker(QMainWindow):
         right = y2_tick + y2_values + y2_label + outer_right + (sum(extents.get("y2", (0.0, 0.0))) if y2_on else 0.0)
         bottom = outer_bottom + x_tick + x_values + x_label + sum(extents.get("x", (0.0, 0.0)))
         top = title + outer_top
-        canvas_w = left + plot_w + right
-        canvas_h = bottom + plot_h + top
+        if self._fixed_total_size():
+            top = outer_top
+            canvas_w = float(self.total_width_spin.value())
+            canvas_h = float(self.total_height_spin.value())
+            plot_w = canvas_w - left - right
+            plot_h = canvas_h - bottom - top
+        else:
+            canvas_w = left + plot_w + right
+            canvas_h = bottom + plot_h + top
 
         if canvas_w <= 0.0 or canvas_h <= 0.0 or plot_w <= 0.0 or plot_h <= 0.0:
-            raise ValueError("Plot/Canvas size must be greater than zero.")
+            raise ValueError("Not enough room for the plot. Increase the total size or reduce text size/spacing.")
 
         return {
             "plot_width_cm": plot_w,
@@ -4786,8 +4856,104 @@ class GraphMaker(QMainWindow):
             if axis in self.figure.axes:
                 axis.set_position(position)
 
-    def _expand_canvas_to_fit_visible_artists(self, pad_inches=0.04):
-        """Grow overflowing edges while preserving the physical Plot size."""
+    def _fit_plot_to_fixed_canvas(self):
+        """Fix graph-body size; add legend overflow without shrinking the body."""
+        legends = [axis.get_legend() for axis in self.figure.axes]
+        states = [(legend, legend.get_visible()) for legend in legends if legend is not None]
+        try:
+            for legend, _visible in states:
+                legend.set_visible(False)
+            self._fit_plot_to_fixed_canvas_once()
+        finally:
+            for legend, visible in states:
+                legend.set_visible(visible)
+        body_width, body_height = map(float, self.figure.get_size_inches())
+        self._graph_body_size_cm = (body_width*2.54, body_height*2.54)
+        additions = self._expand_canvas_to_fit_visible_artists(_legend_phase=True)
+        self.figure._graph_maker_body_rect_inches = (additions[0], additions[2], body_width, body_height)
+        return additions
+
+    def _fit_plot_to_fixed_canvas_once(self):
+        """Measure decorations and fit axes inside the requested final cm size."""
+        width = self.total_width_spin.value() / 2.54
+        height = self.total_height_spin.value() / 2.54
+        self.figure.set_size_inches(width, height, forward=False)
+        self.figure.set_layout_engine(None)
+        margins = np.array([self.outer_left_margin_spin.value(),
+                            self.outer_bottom_margin_spin.value(),
+                            self.outer_right_margin_spin.value(),
+                            self.outer_top_margin_spin.value()]) / 2.54
+        for _ in range(12):
+            self._apply_axis_spacing()
+            self.canvas.draw()
+            renderer = self.canvas.get_renderer()
+            dpi = self.figure.dpi
+            plot = self.ax.get_window_extent(renderer)
+            boxes = []
+            for axis in self.figure.axes:
+                if not axis.get_visible():
+                    continue
+                box = axis.get_tightbbox(renderer)
+                if box is not None:
+                    boxes.append(box)
+                legend = axis.get_legend()
+                if legend is not None and legend.get_visible():
+                    boxes.append(legend.get_window_extent(renderer))
+            if not boxes:
+                break
+            content = mpl.transforms.Bbox.union(boxes)
+            required = margins + np.maximum(0, np.array([
+                plot.x0-content.x0, plot.y0-content.y0,
+                content.x1-plot.x1, content.y1-plot.y1])) / dpi
+            left, bottom, right, top = required
+            plot_width, plot_height = width-left-right, height-bottom-top
+            if plot_width < 0.1 or plot_height < 0.1:
+                raise ValueError("Axis text cannot fit this total size. Increase the size or reduce font/spacing.")
+            position = np.array([left/width, bottom/height, plot_width/width, plot_height/height])
+            current = np.array(self.ax.get_position().bounds)
+            for axis in self.figure.axes:
+                axis.set_position(position)
+                axis.set_in_layout(False)
+            if np.max(np.abs(position-current)) < 0.0001:
+                break
+        self.canvas.draw()
+        renderer = self.canvas.get_renderer()
+        boxes = []
+        for axis in self.figure.axes:
+            if not axis.get_visible():
+                continue
+            box = axis.get_tightbbox(renderer)
+            if box is not None:
+                boxes.append(box)
+            legend = axis.get_legend()
+            if legend is not None and legend.get_visible():
+                boxes.append(legend.get_window_extent(renderer))
+        if boxes:
+            content = mpl.transforms.Bbox.union(boxes)
+            limit = self.figure.bbox
+            if (content.x0 < limit.x0-1 or content.y0 < limit.y0-1 or
+                    content.x1 > limit.x1+1 or content.y1 > limit.y1+1):
+                raise ValueError("Axis text cannot fit this total size. Increase the size or reduce font/spacing.")
+        self._update_calculated_canvas_size()
+        return (0.0, 0.0, 0.0, 0.0)
+
+    def _expand_canvas_to_fit_visible_artists(self, pad_inches=0.04, _legend_phase=False):
+        """Fit body first, then add legend space while preserving physical sizes."""
+        if not _legend_phase:
+            states = [(axis.get_legend(), axis.get_legend().get_visible())
+                      for axis in self.figure.axes if axis.get_legend() is not None]
+            try:
+                for legend, _visible in states:
+                    legend.set_visible(False)
+                self._expand_canvas_to_fit_visible_artists(pad_inches, _legend_phase=True)
+            finally:
+                for legend, visible in states:
+                    legend.set_visible(visible)
+            body_width, body_height = map(float, self.figure.get_size_inches())
+            self._graph_body_size_cm = (body_width*2.54, body_height*2.54)
+            additions = self._expand_canvas_to_fit_visible_artists(pad_inches, _legend_phase=True)
+            self.figure._graph_maker_body_rect_inches = (additions[0], additions[2], body_width, body_height)
+            return additions
         canvas = getattr(self.figure, "canvas", None)
         if canvas is None:
             return (0.0, 0.0, 0.0, 0.0)
@@ -5427,6 +5593,8 @@ class GraphMaker(QMainWindow):
         setting = self.ensure_line_setting(source_name)
         mode = setting.get("color_mode", "auto" if not setting.get("color") else "solid")
         spec = {
+            "palette_name": setting.get("palette_name"),
+            "palette_position": setting.get("palette_position", 80.0),
             "mode": "gradient" if mode == "gradient" else "solid",
             "color": setting.get("color") or "#000000",
             "start_color": setting.get("gradient_start") or setting.get("color") or "#0072BD",
@@ -5438,6 +5606,8 @@ class GraphMaker(QMainWindow):
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             return
         result = dialog.result_spec()
+        setting["palette_name"] = result["palette_name"]
+        setting["palette_position"] = result["palette_position"]
         if result["mode"] == "gradient":
             setting["color_mode"] = "gradient"
             setting["gradient_start"] = result["start_color"]
@@ -5449,6 +5619,7 @@ class GraphMaker(QMainWindow):
             setting["color_mode"] = "solid"
             setting["color"] = result["color"]
         self.update_line_color_button(setting)
+        self.mark_project_dirty()
 
     def apply_palette_to_line_series(self):
         """Apply ordered shades from one palette to every selected line series."""
@@ -7463,7 +7634,7 @@ LEGEND_LOCATION_MAP = {
 
 LEGEND_OUTSIDE_POSITION_MAP = {
     "Above Graph": {"loc": "lower center", "bbox_to_anchor": (0.5, 1.02)},
-    "Left of Graph": {"loc": "center right", "bbox_to_anchor": (-0.02, 0.5)},
+    "Right of Graph": {"loc": "center left", "bbox_to_anchor": (1.02, 0.5)},
 }
 
 PLOT_TYPES = (
@@ -8159,6 +8330,34 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
         self.update()
         self._resize_render_timer.start()
 
+    def _canvas_summary_layout(self, geometry=None):
+        geometry = geometry if geometry is not None else self._layout_geometry() or {}
+        width_cm, height_cm = geometry.get("graph_body_size_cm", (
+            geometry.get("canvas_width_cm", 0.0), geometry.get("canvas_height_cm", 0.0)))
+        lines = ("Total Canvas Size (excluding legend)", f"Width: {width_cm:.3f} cm",
+                 f"Height: {height_cm:.3f} cm")
+        fonts = []
+        for index in range(3):
+            font = QtGui.QFont(self.font())
+            font.setPointSizeF(9.0)
+            font.setBold(index == 0)
+            fonts.append(font)
+        preferred = max(QtGui.QFontMetricsF(font).horizontalAdvance(line)
+                        for font, line in zip(fonts, lines)) + 24.0
+        box_width = min(max(24.0, self.width() - 2*self._fit_preview_margin), preferred)
+        text_width = max(1.0, box_width-20.0)
+        rows = []
+        for font, line in zip(fonts, lines):
+            bounds = QtGui.QFontMetricsF(font).boundingRect(
+                QtCore.QRectF(0, 0, text_width, 10000), int(Qt.TextWordWrap), line)
+            rows.append((font, line, bounds.height()))
+        return box_width, rows
+
+    def _preview_header_height(self):
+        """Reserve enough height for fully displayed, possibly wrapped text."""
+        _width, rows = self._canvas_summary_layout()
+        return sum(height for _font, _line, height in rows) + 20.0
+
     def _preview_render_dpi(self):
         """Choose enough DPI for a sharp fitted preview at the current size."""
         figure_width = max(1e-6, float(self.figure.get_figwidth()))
@@ -8166,7 +8365,7 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
         ruler = float(self._ruler_size) if self._layout_guides_enabled else 0.0
         margin = float(self._fit_preview_margin)
         available_width = max(1.0, float(self.width()) - 2.0 * margin - ruler)
-        available_height = max(1.0, float(self.height()) - 2.0 * margin - ruler)
+        available_height = max(1.0, float(self.height()) - 2.0 * margin - ruler - self._preview_header_height())
         fit_scale = min(available_width / figure_width, available_height / figure_height)
         try:
             device_ratio = max(1.0, float(self.devicePixelRatioF()))
@@ -8204,7 +8403,7 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
     def _nice_ruler_step(px_per_cm):
         """Choose a readable major ruler interval while retaining cm units."""
         px_per_cm = max(1e-9, float(px_per_cm))
-        requested = 30.0 / px_per_cm
+        requested = 60.0 / px_per_cm
         candidates = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0)
         for candidate in candidates:
             if candidate >= requested:
@@ -8456,37 +8655,20 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
         except Exception:
             return
 
-        title = "Total Canvas Size"
-        values = f"Width: {width_cm:.3f} cm    Height: {height_cm:.3f} cm"
-        title_font = QtGui.QFont(painter.font())
-        title_font.setPointSizeF(9.0)
-        title_font.setBold(True)
-        value_font = QtGui.QFont(title_font)
-        value_font.setBold(False)
-        title_metrics = QtGui.QFontMetricsF(title_font)
-        value_metrics = QtGui.QFontMetricsF(value_font)
-        box_width = max(
-            title_metrics.horizontalAdvance(title),
-            value_metrics.horizontalAdvance(values),
-        ) + 20.0
-        box_height = title_metrics.height() + value_metrics.height() + 16.0
-        rect = QtCore.QRectF(
-            float(self._fit_preview_margin) + 4.0,
-            float(self._fit_preview_margin) + 4.0,
-            box_width,
-            box_height,
-        )
+        box_width, rows = self._canvas_summary_layout(geometry)
+        margin = float(self._fit_preview_margin)
+        box_height = sum(height for _font, _line, height in rows) + 16.0
+        rect = QtCore.QRectF(margin, margin, box_width, box_height)
         painter.fillRect(rect, QtGui.QColor(255, 255, 255, 235))
         painter.setPen(QtGui.QPen(QtGui.QColor(110, 115, 122), 0.8))
         painter.drawRect(rect)
         painter.setPen(QtGui.QPen(QtGui.QColor(45, 48, 54)))
-        text_left = rect.left() + 10.0
-        title_baseline = rect.top() + 5.0 + title_metrics.ascent()
-        value_baseline = title_baseline + 3.0 + value_metrics.height()
-        painter.setFont(title_font)
-        painter.drawText(QtCore.QPointF(text_left, title_baseline), title)
-        painter.setFont(value_font)
-        painter.drawText(QtCore.QPointF(text_left, value_baseline), values)
+        top = rect.top() + 6.0
+        for font, text, height in rows:
+            painter.setFont(font)
+            painter.drawText(QtCore.QRectF(rect.left()+10, top, box_width-20, height),
+                             int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop), text)
+            top += height
 
     def paintEvent(self, event):
         # FigureCanvasQT.draw_idle() defers drawing until paint time. Execute that
@@ -8517,7 +8699,7 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
             margin = float(self._fit_preview_margin)
 
             left_bound = margin + ruler
-            top_bound = margin + ruler
+            top_bound = margin + self._preview_header_height() + ruler
             right_bound = max(left_bound + 1.0, float(self.width()) - margin)
             bottom_bound = max(top_bound + 1.0, float(self.height()) - margin)
 
@@ -8541,10 +8723,10 @@ class FitToWindowFigureCanvas(base.FigureCanvasQTAgg):
 
             geometry = self._layout_geometry()
             if geometry is not None:
-                self._draw_canvas_size_summary(painter, geometry)
                 if guides_on:
                     self._draw_rulers(painter, target, geometry)
                     self._draw_artist_boxes(painter, target, geometry)
+                self._draw_canvas_size_summary(painter, geometry)
         finally:
             painter.end()
 
@@ -9263,6 +9445,7 @@ class LineBarGraphMaker(base.GraphMaker):
                 shift_x = actual_left - old_left
                 shift_y = actual_bottom - old_bottom
 
+                geometry["graph_body_size_cm"] = getattr(self, "_graph_body_size_cm", (figure_w_cm, figure_h_cm))
                 geometry["canvas_width_cm"] = figure_w_cm
                 geometry["canvas_height_cm"] = figure_h_cm
                 geometry["plot_rect_cm"] = (
@@ -11318,6 +11501,7 @@ class LineBarGraphMaker(base.GraphMaker):
 
     def _restore_chart_state(self, state: dict[str, Any] | None) -> None:
         state = dict(state or {})
+        self._update_size_mode_controls()
 
         raw_order = state.get("series_order", [])
         if isinstance(raw_order, (list, tuple)):
@@ -11727,6 +11911,7 @@ class LineBarGraphMaker(base.GraphMaker):
             for row in range(rows_needed)
             if row * columns + column < len(handles)
         ]
+        source_handles, source_labels = list(handles), list(labels)
         handles = [handles[index] for index in order]
         labels = [labels[index] for index in order]
         outside_position = LEGEND_OUTSIDE_POSITION_MAP.get(location)
@@ -11795,6 +11980,9 @@ class LineBarGraphMaker(base.GraphMaker):
             prop=legend_prop,
             **position_kwargs,
         )
+        legend._graph_maker_requested_columns = columns
+        legend._graph_maker_source_handles = source_handles
+        legend._graph_maker_source_labels = source_labels
         legend.get_frame().set_linewidth(legend_layout["frame_width"])
         # Keep text unclipped and preserve the existing symbol/text centering.
         for legend_text in legend.get_texts():
@@ -12555,8 +12743,11 @@ class LineBarGraphMaker(base.GraphMaker):
             # Measure with the same text compensation used by editable SVGs.
             # The resulting Figure size is therefore the final canvas shown
             # in the preview and written to SVG/PowerPoint.
-            with scaled_svg_for_powerpoint(self.figure):
-                self._expand_canvas_to_fit_visible_artists()
+            if self._fixed_total_size():
+                self._fit_plot_to_fixed_canvas()
+            else:
+                with scaled_svg_for_powerpoint(self.figure):
+                    self._expand_canvas_to_fit_visible_artists()
             self.canvas.draw()
             counts = defaultdict(int)
             for item in selected:
@@ -14343,8 +14534,11 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             self._keep_axis_labels_inside_canvas()
             # Extended elements are added after the base plot pass, so include
             # any overflow they introduce in the same final-size calculation.
-            with scaled_svg_for_powerpoint(self.figure):
-                self._expand_canvas_to_fit_visible_artists()
+            if self._fixed_total_size():
+                self._fit_plot_to_fixed_canvas()
+            else:
+                with scaled_svg_for_powerpoint(self.figure):
+                    self._expand_canvas_to_fit_visible_artists()
             # Plot is manual: render only after the explicit Plot action.
             self.canvas.draw()
             if count:

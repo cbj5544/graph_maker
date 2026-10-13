@@ -41,7 +41,19 @@ class PowerPointRenderer(RendererBase):
         super().__init__()
         self.slide = slide
         self.width, self.height = width, height
+        self._groups = []
         self.metrics = RendererAgg(max(1, int(width)), max(1, int(height)), 72)
+
+    def open_group(self, s, gid=None):
+        self._groups.append((s, {shape.shape_id for shape in self.slide.shapes}))
+
+    def close_group(self, s):
+        name, before = self._groups.pop()
+        if name == 'legend':
+            shapes = [shape for shape in self.slide.shapes if shape.shape_id not in before]
+            if shapes:
+                group = self.slide.shapes.add_group_shape(shapes)
+                group.name = 'Legend'
 
     def points_to_pixels(self, points):
         return points
@@ -67,7 +79,30 @@ class PowerPointRenderer(RendererBase):
             clip=clip.extents if clip is not None and rgbFace is None else None))
         if not commands:
             return
-        bounds = transformed.get_extents()
+        # Measure the actual serialized path, not the original off-axis data.
+        # Segment clipping can leave a trailing move-to outside the axes; it
+        # paints nothing and must not enlarge PowerPoint's selection rectangle.
+        visible_commands = []
+        pending_move = None
+        for vertices, code in commands:
+            if code == Path.MOVETO:
+                pending_move = (vertices, code)
+                continue
+            if code == Path.STOP:
+                continue
+            if pending_move is not None:
+                visible_commands.append(pending_move)
+                pending_move = None
+            visible_commands.append((vertices, code))
+        commands = visible_commands
+        if not commands:
+            return
+        vertices, codes = [], []
+        for points, code in commands:
+            pairs = np.asarray(points).reshape(-1, 2)
+            vertices.extend(pairs)
+            codes.extend([code] * len(pairs))
+        bounds = Path(np.asarray(vertices), np.asarray(codes)).get_extents()
         if not np.all(np.isfinite(bounds.extents)):
             return
         left, top = bounds.x0, self.height - bounds.y1
@@ -167,8 +202,8 @@ class PowerPointRenderer(RendererBase):
         theta = math.radians(angle)
         cx = x + width/2*math.cos(theta) - (height/2-descent)*math.sin(theta)
         cy = y - width/2*math.sin(theta) - (height/2-descent)*math.cos(theta)
-        box_width = max(width + prop.get_size_in_points()*.25, .5)
-        box_height = max(prop.get_size_in_points()*1.4, height)
+        box_width = max(width, .5)
+        box_height = max(height, .5)
         shape = self.slide.shapes.add_textbox(Pt(cx-box_width/2),Pt(cy-box_height/2),Pt(box_width),Pt(box_height))
         shape.name = 'Graph text: ' + s
         shape.rotation = -angle % 360
@@ -178,6 +213,10 @@ class PowerPointRenderer(RendererBase):
         frame.vertical_anchor = MSO_ANCHOR.MIDDLE
         frame.auto_size = MSO_AUTO_SIZE.NONE
         frame.word_wrap = False
+        # PPT can render the line in a glyph-sized box without enlarging the
+        # selection bounds. Retain the original center and allow text overflow.
+        frame._txBody.bodyPr.set('vertOverflow', 'overflow')
+        frame._txBody.bodyPr.set('horzOverflow', 'overflow')
         paragraph = frame.paragraphs[0]
         paragraph.alignment = PP_ALIGN.CENTER
         paragraph.space_before = paragraph.space_after = Pt(0)
@@ -205,6 +244,7 @@ class PowerPointRenderer(RendererBase):
 def export_figure_pptx(figure, output, transparent=False):
     """Export a one-slide presentation at the figure's physical canvas size."""
     original_dpi = figure.dpi
+    patch_visible = figure.patch.get_visible()
     patches = [figure.patch, *(axis.patch for axis in figure.axes)]
     colors = [(patch, patch.get_facecolor(), patch.get_edgecolor()) for patch in patches]
     try:
@@ -220,10 +260,42 @@ def export_figure_pptx(figure, output, transparent=False):
             for patch in patches:
                 patch.set_facecolor('none')
                 patch.set_edgecolor('none')
+        # The canvas background is a slide property, not an oversized shape
+        # included when selecting/copying the graph body.
+        if not transparent:
+            slide.background.fill.solid()
+            slide.background.fill.fore_color.rgb = RGBColor(
+                *(round(c*255) for c in figure.get_facecolor()[:3]))
+        figure.patch.set_visible(False)
         renderer = PowerPointRenderer(slide,width,height)
         figure.draw(renderer)
+        body_rect = getattr(figure, '_graph_maker_body_rect_inches',
+                            (0, 0, width/72, height/72))
+        bx, by, bw, bh = body_rect
+        left, top, body_width, body_height = (round(bx*914400),
+            round((height/72-by-bh)*914400), round(bw*914400), round(bh*914400))
+        body_shapes = [shape for shape in slide.shapes if shape.name != 'Legend']
+        if body_shapes:
+            frame = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE,
+                left, top, body_width, body_height)
+            frame.name = 'Graph body size'
+            frame.fill.background()
+            frame.line.fill.background()
+            style = frame._element.find('{http://schemas.openxmlformats.org/presentationml/2006/main}style')
+            if style is not None:
+                frame._element.remove(style)
+            group = slide.shapes.add_group_shape([frame, *body_shapes])
+            group.name = 'Graph body'
+            # Keep the children in the same physical coordinates (no scaling),
+            # but give the group exactly the user-specified body dimensions.
+            transform = group._element.grpSpPr.xfrm
+            transform.off.x = transform.chOff.x = left
+            transform.off.y = transform.chOff.y = top
+            transform.ext.cx = transform.chExt.cx = body_width
+            transform.ext.cy = transform.chExt.cy = body_height
         presentation.save(str(output))
     finally:
+        figure.patch.set_visible(patch_visible)
         figure.set_dpi(original_dpi)
         for patch, face, edge in colors:
             patch.set_facecolor(face)
