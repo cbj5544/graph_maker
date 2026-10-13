@@ -48,3 +48,8 @@ cache/
 .cache/
 tmp/
 temp/
+
+# Generated PyInstaller builds and bundles
+/build_*/
+/dist_*/
+/*.spec

@@ -10048,6 +10048,7 @@ class LineBarGraphMaker(base.GraphMaker):
 
         self.legend_frame_width_spin = QtWidgets.QDoubleSpinBox()
         self.legend_item_gap_spin = QtWidgets.QDoubleSpinBox()
+        self.legend_horizontal_gap_spin = QtWidgets.QDoubleSpinBox()
         self.legend_symbol_text_gap_spin = QtWidgets.QDoubleSpinBox()
         self.legend_symbol_width_spin = QtWidgets.QDoubleSpinBox()
         self.legend_symbol_height_spin = QtWidgets.QDoubleSpinBox()
@@ -10055,12 +10056,17 @@ class LineBarGraphMaker(base.GraphMaker):
         self.legend_columns_spin = QtWidgets.QSpinBox()
 
         self._configure_legend_spin(self.legend_frame_width_spin, 0.00, 20.00, 1.50, 0.10)
-        self._configure_legend_spin(self.legend_item_gap_spin, 0.00, 5.00, 0.50)
-        self._configure_legend_spin(
-            self.legend_symbol_text_gap_spin, 0.00, 5.00, 0.80
-        )
-        self._configure_legend_spin(self.legend_symbol_width_spin, 0.20, 10.00, 2.00)
-        self._configure_legend_spin(self.legend_symbol_height_spin, 0.20, 5.00, 0.70)
+        em_cm = self._legend_font_size_points() * 2.54 / 72.0
+        for widget, default in (
+            (self.legend_item_gap_spin, 0.50),
+            (self.legend_horizontal_gap_spin, 2.00),
+            (self.legend_symbol_text_gap_spin, 0.80),
+            (self.legend_symbol_width_spin, 2.00),
+            (self.legend_symbol_height_spin, 0.70),
+        ):
+            self._configure_legend_spin(widget, 0.00, 100.00, default * em_cm, 0.01)
+            widget.setDecimals(4)
+            widget.setValue(default * em_cm)
         self.legend_rows_spin.setRange(1, 50)
         self.legend_columns_spin.setRange(1, 50)
         self.legend_rows_spin.setValue(50)
@@ -10079,11 +10085,12 @@ class LineBarGraphMaker(base.GraphMaker):
 
         for widget in (
             self.legend_item_gap_spin,
+            self.legend_horizontal_gap_spin,
             self.legend_symbol_text_gap_spin,
             self.legend_symbol_width_spin,
             self.legend_symbol_height_spin,
         ):
-            widget.setSuffix(" em")
+            widget.setSuffix(" cm")
             widget.setKeyboardTracking(False)
             widget.valueChanged.connect(self._mark_project_changed)
 
@@ -10091,7 +10098,10 @@ class LineBarGraphMaker(base.GraphMaker):
             "Thickness of the legend frame in points. Enabled only when Frame is On."
         )
         self.legend_item_gap_spin.setToolTip(
-            "Vertical distance between legend entries, relative to legend font size."
+            "Vertical gap between legend rows in cm. Click Plot to apply."
+        )
+        self.legend_horizontal_gap_spin.setToolTip(
+            "Horizontal gap between legend columns in cm. Click Plot to apply."
         )
         self.legend_symbol_text_gap_spin.setToolTip(
             "Horizontal distance between the symbol and its label."
@@ -10105,6 +10115,7 @@ class LineBarGraphMaker(base.GraphMaker):
 
         form_layout.addRow("Frame width", self.legend_frame_width_spin)
         form_layout.addRow("Item vertical gap", self.legend_item_gap_spin)
+        form_layout.addRow("Item horizontal gap", self.legend_horizontal_gap_spin)
         form_layout.addRow("Symbol-text gap", self.legend_symbol_text_gap_spin)
         form_layout.addRow("Symbol width", self.legend_symbol_width_spin)
         form_layout.addRow("Symbol height", self.legend_symbol_height_spin)
@@ -10156,8 +10167,16 @@ class LineBarGraphMaker(base.GraphMaker):
         )
         self.legend_frame_width_spin.setEnabled(frame_on)
 
+    def _legend_font_size_points(self) -> float:
+        size = self.get_text_styles().get("legend", {}).get("size")
+        return float(size) if size is not None else mpl.font_manager.FontProperties(
+            size=mpl.rcParams["legend.fontsize"]
+        ).get_size_in_points()
+
     def _legend_layout_state(self) -> dict[str, Any]:
         return {
+            "units": "cm",
+            "horizontal_gap": float(self.legend_horizontal_gap_spin.value()),
             "frame_width": float(self.legend_frame_width_spin.value())
             if hasattr(self, "legend_frame_width_spin")
             else 0.80,
@@ -10183,7 +10202,18 @@ class LineBarGraphMaker(base.GraphMaker):
         if not hasattr(self, "legend_item_gap_spin"):
             return
         state = dict(state or {})
+        if state.get("units") != "cm":
+            em_cm = self._legend_font_size_points() * 2.54 / 72.0
+            for key, default in (("item_gap", 0.50), ("horizontal_gap", 2.00),
+                                 ("symbol_text_gap", 0.80), ("symbol_width", 2.00),
+                                 ("symbol_height", 0.70)):
+                legacy_value = float(state.get(key, default))
+                # Matplotlib uses height = (0.65 * handleheight + 0.245) em.
+                if key == "symbol_height":
+                    legacy_value = 0.65 * legacy_value + 0.245
+                state[key] = legacy_value * em_cm
         values = (
+            (self.legend_horizontal_gap_spin, state.get("horizontal_gap", 0.70)),
             (self.legend_frame_width_spin, state.get("frame_width", 1.50)),
             (self.legend_item_gap_spin, state.get("item_gap", 0.50)),
             (
@@ -11314,8 +11344,8 @@ class LineBarGraphMaker(base.GraphMaker):
             self.tick_direction_combo.setCurrentText(tick_direction)
             self.tick_direction_combo.blockSignals(previous)
 
-        self._restore_legend_layout_state(state.get("legend_layout"))
         self._restore_typography_state(state.get("typography"))
+        self._restore_legend_layout_state(state.get("legend_layout"))
         self._restore_x_axis_state(state.get("x_axis"))
 
         old_arrangement = str(state.get("bar_arrangement", "Grouped"))
@@ -11731,6 +11761,7 @@ class LineBarGraphMaker(base.GraphMaker):
             if selected_family and selected_family != "Default":
                 legend_prop.set_family(selected_family)
 
+        cm_to_em = 72.0 / (2.54 * legend_fontsize)
         required_line_width = max(
             (line_handler.motif_width(handle) for handle in handles),
             default=0.0,
@@ -11739,17 +11770,18 @@ class LineBarGraphMaker(base.GraphMaker):
         # available symbol box when necessary; the line pattern itself is kept
         # at the exact plotted scale.
         clean_handlelength = max(
-            float(legend_layout["symbol_width"]),
+            float(legend_layout["symbol_width"]) * cm_to_em,
             required_line_width / max(1.0, float(legend_fontsize)),
         )
         legend = self.ax.legend(
             handles,
             labels,
             frameon=frame_on,
-            labelspacing=legend_layout["item_gap"],
-            handletextpad=legend_layout["symbol_text_gap"],
+            labelspacing=legend_layout["item_gap"] * cm_to_em,
+            columnspacing=legend_layout["horizontal_gap"] * cm_to_em,
+            handletextpad=legend_layout["symbol_text_gap"] * cm_to_em,
             handlelength=clean_handlelength,
-            handleheight=legend_layout["symbol_height"],
+            handleheight=(legend_layout["symbol_height"] * cm_to_em - 0.245) / 0.65,
             ncols=columns,
             handler_map={
                 BarLegendProxy: BarLegendHandler(),

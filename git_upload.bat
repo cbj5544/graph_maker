@@ -35,7 +35,7 @@ if errorlevel 1 goto :error_add
 
 echo.
 echo === Staged files ===
-git diff --cached --name-status
+git --no-pager diff --cached --name-status
 if errorlevel 1 goto :error_staged
 
 git diff --cached --quiet
