@@ -53,3 +53,7 @@ temp/
 /build_*/
 /dist_*/
 /*.spec
+
+# Export verification artifacts and local PowerPoint exports
+/work/
+/*.pptx

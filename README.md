@@ -106,3 +106,7 @@ git push
 - Python을 찾지 못하면 Python 3.11 이상 설치 여부와 PATH를 확인하고 `setup.bat`을 다시 실행합니다.
 - 패키지 설치에 실패하면 인터넷 연결과 오류 메시지를 확인합니다.
 - 실행 환경이 없다는 메시지가 나타나면 먼저 `setup.bat`을 실행합니다.
+
+### Editable PowerPoint export
+
+The default Export format is PPTX. It creates one slide at the graph canvas size with editable vector shapes and centered text boxes, using the original point sizes without SVG compensation. No Ungroup is needed. Raster images and gradients remain images; math expressions are vector outlines. Native PowerPoint hatch fills may differ from Matplotlib patterns. PowerPoint slide dimensions must be 2.54–142.24 cm per side. Install the updated requirements (including python-pptx) when updating an existing environment.

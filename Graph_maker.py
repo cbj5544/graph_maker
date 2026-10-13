@@ -3609,7 +3609,7 @@ class GraphMaker(QMainWindow):
 
         self.export_format_combo = QComboBox()
         self.export_format_combo.addItems([
-            "SVG", "PNG", "JPG", "JPEG", "PDF", "WebP", "AVIF", "GIF"
+            "PPTX", "SVG", "PNG", "JPG", "JPEG", "PDF", "WebP", "AVIF", "GIF"
         ])
         export_form.addRow("Format", self.export_format_combo)
 
@@ -3811,6 +3811,7 @@ class GraphMaker(QMainWindow):
             return
         fmt = self.export_format_combo.currentText().upper()
         self.export_quality_spin.setEnabled(fmt in {"JPG", "JPEG", "WEBP", "AVIF"})
+        self.export_dpi_spin.setEnabled(fmt != "PPTX")
         jpeg = fmt in {"JPG", "JPEG"}
         self.export_transparent_on.setEnabled(not jpeg)
         self.export_transparent_off.setEnabled(True)
@@ -4293,7 +4294,7 @@ class GraphMaker(QMainWindow):
         fmt = fmt_label.lower()
         ext_map = {
             "png": ".png", "jpg": ".jpg", "jpeg": ".jpeg",
-            "svg": ".svg", "pdf": ".pdf", "webp": ".webp",
+            "pptx": ".pptx", "svg": ".svg", "pdf": ".pdf", "webp": ".webp",
             "avif": ".avif", "gif": ".gif",
         }
         extension = ext_map.get(fmt, f".{fmt}")
@@ -4301,6 +4302,7 @@ class GraphMaker(QMainWindow):
             "png": "PNG Image (*.png)",
             "jpg": "JPEG Image (*.jpg)",
             "jpeg": "JPEG Image (*.jpeg)",
+            "pptx": "Editable PowerPoint (*.pptx)",
             "svg": "SVG Vector (*.svg)",
             "pdf": "PDF Vector (*.pdf)",
             "webp": "WebP Image (*.webp)",
@@ -4327,7 +4329,10 @@ class GraphMaker(QMainWindow):
         transparent = bool(self.export_transparent_on.isChecked()) and fmt not in {"jpg", "jpeg"}
 
         try:
-            if fmt in {"png", "svg", "pdf"}:
+            if fmt == "pptx":
+                from pptx_export import export_figure_pptx
+                export_figure_pptx(self.figure, out, transparent=transparent)
+            elif fmt in {"png", "svg", "pdf"}:
                 if fmt == "svg":
                     # PowerPoint applies different SVG conversions to text
                     # and non-text geometry. Correct both during SVG export so
