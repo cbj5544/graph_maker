@@ -49,6 +49,22 @@ Python 3.11 이상의 64비트 버전을 설치하고 프로젝트 폴더에서 
 
 ## 코드 수정 후 확인
 
+### Excel 없이 Elements로 그래프 만들기
+
+새 프로젝트에서 Excel 파일과 Y 데이터를 선택하지 않아도 그래프를 만들 수 있습니다.
+
+1. `Elements`에서 원하는 항목을 추가합니다.
+   - `Line-Equation`: `y = x^2 + 1`, `sin(x)` 등의 함수와 X min/max를 입력합니다.
+   - `Line-Coordinate`: 시작점과 끝점의 X/Y 좌표를 입력합니다.
+   - `Points`: `Point coordinate`에서 X/Y 좌표를 입력합니다. 선택한 Y 데이터가 없으면 새 Point는 좌표 입력 방식으로 추가됩니다.
+   - `Region-Coordinate` / `Region-Equation`: 좌표 또는 함수로 영역을 지정합니다.
+2. `Plot`을 누릅니다. 축 범위는 입력한 함수와 좌표에 맞춰 자동 설정됩니다. `Axis`에 Min/Max를 입력하면 그 값을 우선 적용합니다.
+3. `.cbj` 저장과 그래프 내보내기를 기존과 동일하게 사용할 수 있습니다.
+
+Elements의 `Line-Equation`과 `Line-Coordinate`는 `Add legend`를 체크하고 Plot을 누르면 데이터 시리즈와 같은 범례에 추가됩니다. `Legend name`에 이름을 입력할 수 있으며, 비워 두면 함수식 또는 시작·끝 좌표를 사용합니다. 범례의 선 색상·굵기·점선 스타일은 해당 선 설정을 따르고, 위치·글꼴·열 배치·전체 On/Off는 `Legend` 설정을 따릅니다. Show가 Off인 선은 범례에도 표시되지 않습니다. 이 설정은 `.cbj`에 함께 저장됩니다.
+
+함수의 X min/max가 비어 있으면 Axis의 X 범위, 함께 입력한 좌표의 X 범위를 차례로 사용하며, 둘 다 없으면 일반 X축은 0~1, 로그 X축은 1~10을 사용합니다. `Curve resolution`은 계산점 개수이며, 일반 X축에서는 선형 간격, 로그 X축에서는 로그 간격으로 배치됩니다. `Line-Equation`과 `Region-Equation` 모두 적용됩니다. 데이터에 연결하는 `Point from data`와 `Region-Data`는 해당 Y 데이터를 선택해야 합니다. Excel을 불러온 뒤 Y 데이터를 모두 해제해도 Elements만 그릴 수 있습니다.
+
 Axis 설정의 `X log scale`, `Y1 log scale`, `Y2 log scale`에서 각 축의 로그 스케일을 On/Off로 선택할 수 있습니다. 기본값은 Off이며, On은 밑이 10인 로그 축을 사용합니다. 설정을 바꾼 뒤 Plot을 눌러 적용하며, `.cbj` 프로젝트에 함께 저장됩니다. Y2 설정은 Y2 데이터를 사용할 때, X 설정은 숫자형 X축에서 활성화됩니다.
 
 로그 축은 양수만 표시합니다. 직접 입력하는 Min/Max와 원점도 양수여야 하며, 로그 축의 눈금 간격은 자동으로 설정됩니다. 해당 축에 표시할 양수 데이터가 없으면 오류 메시지를 표시합니다.

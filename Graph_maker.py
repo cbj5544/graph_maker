@@ -1225,6 +1225,7 @@ def draw_graph(
     x_log_tick_values=None,
     y_log_tick_values=None,
     y2_log_tick_values=None,
+    element_bounds=None,
 ):
     """그래프, 보조 Y2축, 포인트, 오차막대, Area 객체를 그린다."""
 
@@ -1753,6 +1754,15 @@ def draw_graph(
                     error_color, face_spec, 4.6, alpha=error_alpha
                 )
 
+    # Elements can be the only source of data. Seed limits without creating
+    # a dummy series (which would leak into legends and exports).
+    for axis_name, points in (element_bounds or {}).items():
+        target = target_axis(axis_name)
+        target.update_datalim(points)
+        target.set_autoscalex_on(True)
+        target.set_autoscaley_on(True)
+        target.autoscale_view()
+
     # Labels / limits
     ax.set_title(graph_title, pad=float(text_spacing.get("title", DEFAULT_TEXT_SPACING)))
     fallback_label_pad = float(text_spacing.get("axis_label", DEFAULT_TEXT_SPACING))
@@ -2031,7 +2041,7 @@ class GraphMaker(QMainWindow):
         plot_button.setMinimumHeight(30)
         control_layout.addWidget(plot_button)
 
-        self.status_label = QLabel("Ready — 엑셀 또는 .cbj 파일을 놓아 불러오기")
+        self.status_label = QLabel("Ready — Elements로 직접 그리거나 엑셀 / .cbj 파일 불러오기")
         control_layout.addWidget(self.status_label)
 
         splitter.addWidget(control_widget)
@@ -2040,7 +2050,7 @@ class GraphMaker(QMainWindow):
         # 공통 위젯 생성
         # ---------------------------------------------------------------------
         self.file_edit = QLineEdit()
-        self.file_edit.setPlaceholderText("Excel 파일을 선택하거나 화면에 놓으세요")
+        self.file_edit.setPlaceholderText("Excel 파일 선택 (Elements만 사용하면 생략 가능)")
 
         browse_button = QPushButton("Browse")
         browse_button.clicked.connect(self.select_file)
@@ -4199,6 +4209,17 @@ class GraphMaker(QMainWindow):
                     self.x_combo.setCurrentText(saved_x)
                 self._restore_additional_x_data(data.get("additional_x_data", []))
                 self._restore_y_table_state(data.get("y_rows", []))
+            else:
+                for widget in (self.sheet_combo, self.x_combo, self.y_table):
+                    blocked = widget.blockSignals(True)
+                    try:
+                        if widget is self.y_table:
+                            widget.setRowCount(0)
+                        else:
+                            widget.clear()
+                    finally:
+                        widget.blockSignals(blocked)
+                self._restore_additional_x_data([])
 
             widget_state = dict(payload.get("widgets", {}) or {})
             # Projects saved before tick-length cm support stored this control
@@ -4255,7 +4276,7 @@ class GraphMaker(QMainWindow):
                     except Exception:
                         pass
 
-            if excel_path and self.x_combo.currentText() and self.get_selected_y_data()[0]:
+            if self._can_live_plot():
                 self.plot_graph()
 
             add_recent_project(self.project_path)
@@ -6628,6 +6649,9 @@ class GraphMaker(QMainWindow):
         """현재 선택된 Label을 기본값으로 새 Point를 추가한다."""
         placement = self.point_method_combo.currentData() if hasattr(self, "point_method_combo") else "data"
         source_name = self.point_label_combo.currentData() if hasattr(self, "point_label_combo") else None
+        if placement == "data" and not self.get_selected_series_info():
+            self.point_method_combo.setCurrentIndex(self.point_method_combo.findData("coordinate"))
+            placement = "coordinate"
         if placement == "data" and source_name is None:
             series = self.get_selected_series_info()
             if not series:
@@ -7260,7 +7284,22 @@ class GraphMaker(QMainWindow):
     # 그래프 생성
     # =========================================================================
 
+    def get_element_bounds(self, points, lines, regions):
+        """Return coordinate bounds for a graph made only from Elements."""
+        bounds = {}
+        for item in points:
+            if item.get("placement") == "coordinate":
+                bounds.setdefault(item.get("axis", "Y"), []).append((item["x"], item["y"]))
+        for item in lines:
+            bounds.setdefault(item.get("axis", "Y"), []).extend(
+                [(item["x1"], item["y1"]), (item["x2"], item["y2"])])
+        for item in regions:
+            bounds.setdefault(item.get("axis", "Y"), []).extend(
+                [(item["x_min"], item["y_min"]), (item["x_max"], item["y_max"])])
+        return bounds
+
     def plot_graph(self):
+        self._plot_succeeded = False
         file_name=self.file_edit.text().strip(); sheet_name=self.sheet_combo.currentText(); header_row=self.header_spin.value(); x_data=self.x_combo.currentText()
         graph_title=self.graph_title_edit.text().strip(); x_axis_label=self.x_axis_edit.text().strip(); y_axis_label=self.y_axis_edit.text().strip()
         self.sync_y2_from_data_table()
@@ -7299,16 +7338,17 @@ class GraphMaker(QMainWindow):
             if minor is not None and major is not None and minor>=major: self.show_error(f"Minor {name} step은 {name} step보다 작아야 합니다."); return
 
         y_data,legend_labels=self.get_selected_y_data()
-        if not file_name: self.show_error("Excel 파일을 선택하세요."); return
-        if not sheet_name: self.show_error("시트를 선택하세요."); return
-        if not x_data: self.show_error("X 데이터를 선택하세요."); return
-        if not y_data: self.show_error("Y 데이터를 하나 이상 선택하세요."); return
+        if y_data:
+            if not file_name: self.show_error("Excel 파일을 선택하세요."); return
+            if not sheet_name: self.show_error("시트를 선택하세요."); return
+            if not x_data: self.show_error("X 데이터를 선택하세요."); return
 
         line_settings=self.get_line_settings(y_data); line_order=self.get_line_order(y_data)
 
         try:
             design_settings=self.get_design_settings(); text_styles=self.get_text_styles(); error_label_settings=self.get_error_label_settings(y_data); point_settings=self.get_point_settings(); area_lines,area_regions=self.get_area_settings()
-            data_dict=load_datasets(file_name=file_name,sheet_name=sheet_name,header_row=header_row,x_data=x_data,y_data=y_data,legend_labels=legend_labels,series_x_data=self.get_series_x_data())
+            data_dict=load_datasets(file_name=file_name,sheet_name=sheet_name,header_row=header_row,x_data=x_data,y_data=y_data,legend_labels=legend_labels,series_x_data=self.get_series_x_data()) if y_data else {}
+            element_bounds = self.get_element_bounds(point_settings, area_lines, area_regions) if not y_data else None
 
             # Remove prior twinx axes before creating a fresh secondary axis.
             for extra_ax in list(self.figure.axes[1:]): extra_ax.remove()
@@ -7325,10 +7365,12 @@ class GraphMaker(QMainWindow):
                 x_decimals=x_decimals,y_decimals=y_decimals,y2_decimals=y2_decimals,
                 x_log_on=x_log_on,y_log_on=y_log_on,y2_log_on=y2_log_on,
                 x_log_tick_values=x_log_tick_values,y_log_tick_values=y_log_tick_values,y2_log_tick_values=y2_log_tick_values,
+                element_bounds=element_bounds,
                 tick_mode=tick_mode,tick_width=tick_width,tick_length=tick_length,
                 minor_ticks_on=minor_ticks_on,minor_x_step=minor_x_step,minor_y_step=minor_y_step,minor_y2_step=minor_y2_step,
             )
             self.apply_design_settings(design_settings); self.canvas.draw_idle(); self.status_label.setText(f"Plotted {len(data_dict)} dataset(s)"); self.mark_project_dirty()
+            self._plot_succeeded = True
         except Exception as error: self.show_error(error)
 
     # =========================================================================
@@ -9101,7 +9143,7 @@ class LineBarGraphMaker(base.GraphMaker):
 
     def _can_live_plot(self) -> bool:
         file_name = self.file_edit.text().strip()
-        return bool(
+        return not self.get_selected_y_data()[0] or bool(
             file_name
             and Path(file_name).is_file()
             and self.x_combo.currentText()
@@ -11605,11 +11647,7 @@ class LineBarGraphMaker(base.GraphMaker):
             # The parent loader plots before extension-specific state is restored.
             # Plot once more so restored typography, legend geometry, bar order,
             # and frame width are visible immediately after opening a project.
-            if (
-                self.file_edit.text().strip()
-                and self.x_combo.currentText()
-                and self.get_selected_y_data()[0]
-            ):
+            if self._can_live_plot():
                 self.plot_graph()
         finally:
             self._loading_project = previous_loading
@@ -11847,6 +11885,9 @@ class LineBarGraphMaker(base.GraphMaker):
                 text.set_fontsize(styles["size"])
             text.set_fontweight("bold" if styles.get("bold", False) else "normal")
 
+    def _element_legend_entries(self):
+        return []
+
     def _rebuild_combo_legend(
         self,
         selected: list[dict[str, str]],
@@ -11889,6 +11930,10 @@ class LineBarGraphMaker(base.GraphMaker):
                 handle = self._fit_line_pattern_to_legend(
                     handle, style_name, dash_spacing
                 )
+            handles.append(handle)
+            labels.append(label)
+
+        for handle, label in self._element_legend_entries():
             handles.append(handle)
             labels.append(label)
 
@@ -12586,6 +12631,7 @@ class LineBarGraphMaker(base.GraphMaker):
             if self._is_bar_type(item["plot_type"])
         ]
         if not self._captured_data_dict:
+            self._rebuild_combo_legend(ordered_selected, self._capture_old_legend_handles(), {})
             return 0
 
         old_handles = self._capture_old_legend_handles()
@@ -12730,7 +12776,7 @@ class LineBarGraphMaker(base.GraphMaker):
             except Exception:
                 self.get_line_settings = self._original_get_line_settings
 
-        if not self._captured_data_dict:
+        if not getattr(self, "_plot_succeeded", False):
             return
 
         try:
@@ -13303,7 +13349,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             ui["samples"].setRange(50, 10000)
             ui["samples"].setValue(600)
             ui["samples"].setToolTip(
-                "Number of calculation points used to draw the equation. "
+                "Number of calculation points, evenly spaced in the displayed X scale "
+                "(logarithmic spacing on a log X axis). "
                 "Higher values make complex curves smoother but require more processing."
             )
             form.addRow("y =", ui["equation"])
@@ -13334,7 +13381,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
             ui["samples"].setRange(50, 10000)
             ui["samples"].setValue(600)
             ui["samples"].setToolTip(
-                "Number of calculation points used to draw the equation. "
+                "Number of calculation points, evenly spaced in the displayed X scale "
+                "(logarithmic spacing on a log X axis). "
                 "Higher values make complex curves smoother but require more processing."
             )
             form.addRow("y =", ui["equation"])
@@ -13365,6 +13413,10 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         return scroll
 
     def _add_line_style_controls(self, form, ui: dict[str, Any]) -> None:
+        ui["add_legend"] = QtWidgets.QCheckBox("Add legend")
+        ui["legend_label"] = self._line_edit("Auto (equation or coordinates)")
+        form.addRow("", ui["add_legend"])
+        form.addRow("Legend name", ui["legend_label"])
         ui["color_button"] = QtWidgets.QPushButton("#000000")
         self._set_color_button(ui["color_button"], "#000000")
         ui["style"] = ModernComboBox()
@@ -13433,6 +13485,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         ui["table"].currentCellChanged.connect(
             lambda row, _col, _prev_row, _prev_col, m=mode: self._load_area_mode(m, row)
         )
+        if "add_legend" in ui:
+            ui["add_legend"].toggled.connect(lambda _checked=False, m=mode: self._save_area_mode(m))
 
         for key in ("show_on", "show_off", "axis_y1", "axis_y2"):
             ui[key].toggled.connect(lambda _checked=False, m=mode: self._save_area_mode(m))
@@ -13475,6 +13529,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
     @staticmethod
     def _line_defaults(mode: str) -> dict[str, Any]:
         data = {
+            "add_legend": False,
+            "legend_label": "",
             "mode": "equation" if mode == AreaExtendedGraphMaker.LINE_EQUATION else "coordinate",
             "show": True,
             "axis": "Y",
@@ -13781,6 +13837,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         self._update_area_mode_states(mode)
 
     def _load_line_style_ui(self, ui: dict[str, Any], item: dict[str, Any]) -> None:
+        ui["add_legend"].setChecked(bool(item.get("add_legend", False)))
+        ui["legend_label"].setText(str(item.get("legend_label", "")))
         ui["style"].setCurrentText(str(item.get("style", "Solid")))
         ui["width"].setValue(float(item.get("width", 1.5)))
         ui["gap"].setValue(float(item.get("gap", 3.0)))
@@ -13863,6 +13921,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
     @staticmethod
     def _save_line_style_ui(ui: dict[str, Any], item: dict[str, Any]) -> None:
         item.update({
+            "add_legend": ui["add_legend"].isChecked(),
+            "legend_label": ui["legend_label"].text().strip(),
             "style": ui["style"].currentText(),
             "width": float(ui["width"].value()),
             "gap": float(ui["gap"].value()),
@@ -14044,6 +14104,8 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         if not ui:
             return
         ui["axis_y2"].setEnabled(self.y2_on_radio.isChecked())
+        if "add_legend" in ui:
+            ui["legend_label"].setEnabled(ui["add_legend"].isChecked())
         if "gap" in ui:
             ui["gap"].setEnabled(ui["style"].currentText() in {"Dashed", "Dotted", "Dash-dot"})
             break_on = ui["break_on"].isChecked()
@@ -14295,6 +14357,72 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
     # ------------------------------------------------------------------
     # Rendering helpers
     # ------------------------------------------------------------------
+    def _element_legend_entries(self):
+        entries = []
+        for item in self.area_lines:
+            if not item.get("show", True) or not item.get("add_legend", False):
+                continue
+            style_name = item.get("style", "Solid")
+            width = float(item.get("width", 1.5))
+            if style_name == "None" or width <= 0:
+                continue
+            label = str(item.get("legend_label", "")).strip()
+            if not label:
+                if item.get("mode") == "equation":
+                    label = "y = " + self._normalize_equation(item.get("equation", ""))
+                else:
+                    label = f"({item.get('x1', '')}, {item.get('y1', '')}) → ({item.get('x2', '')}, {item.get('y2', '')})"
+            color = item.get("color", "#000000")
+            if item.get("color_mode") == "gradient":
+                stops = base.normalize_gradient_stops(
+                    item.get("gradient_stops"), item.get("gradient_start", color),
+                    item.get("gradient_end", "#FFFFFF"),
+                )
+                color = stops[-1 if item.get("gradient_direction") == "End → Start" else 0][1]
+            proxy = Line2D([], [], color=color, linewidth=width, label=label)
+            proxy = self._fit_line_pattern_to_legend(proxy, style_name, item.get("gap", 3.0))
+            entries.append((proxy, label))
+        return entries
+
+    def get_element_bounds(self, points, lines, regions):
+        bounds = super().get_element_bounds(points, lines, regions)
+        coordinates = [point[0] for values in bounds.values() for point in values]
+        logarithmic_x = self.x_log_on_radio.isChecked()
+        default_min = min(coordinates) if coordinates else (1.0 if logarithmic_x else 0.0)
+        default_max = max(coordinates) if coordinates else (10.0 if logarithmic_x else 1.0)
+        if default_min == default_max:
+            default_min, default_max = default_min - 0.5, default_max + 0.5
+        axis_min = self.parse_optional_float(self.x_min_edit, "X min")
+        axis_max = self.parse_optional_float(self.x_max_edit, "X max")
+        for item in self._pending_extended_area_lines + self._pending_extended_area_regions:
+            if item.get("mode") != "equation":
+                continue
+            # Freeze the sampling domain so later drawing uses exactly the
+            # same interval that supplied the automatic axis bounds.
+            if item.get("x_min") is None:
+                item["x_min"] = default_min if axis_min is None else axis_min
+            if item.get("x_max") is None:
+                item["x_max"] = default_max if axis_max is None else axis_max
+            if item["x_min"] >= item["x_max"]:
+                raise ValueError("Equation X min must be smaller than X max.")
+            x = self._equation_x_samples(
+                item["x_min"], item["x_max"], item["samples"], logarithmic_x
+            )
+            y = self._evaluate_equation(item.get("equation", ""), x)
+            axis_name = item.get("axis", "Y")
+            valid = np.isfinite(x) & np.isfinite(y)
+            if self.x_log_on_radio.isChecked():
+                valid &= x > 0
+            log_y = self.y2_log_on_radio if axis_name == "Y2" else self.y_log_on_radio
+            if log_y.isChecked():
+                valid &= y > 0
+            if not np.any(valid):
+                raise ValueError("함수의 X 범위에서 축에 표시할 유효한 값이 없습니다. 함수와 로그 축 설정을 확인하세요.")
+            bounds.setdefault(axis_name, []).extend(zip(x[valid], y[valid]))
+            if "side" in item and not log_y.isChecked():
+                bounds[axis_name].extend([(x[valid][0], 0.0), (x[valid][-1], 0.0)])
+        return bounds
+
     @staticmethod
     def _area_line_style(style_name: str, gap: float = 3.0):
         gap = max(0.0, float(gap))
@@ -14312,13 +14440,27 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         return self.ax
 
     @staticmethod
+    def _equation_x_samples(x_min, x_max, samples, logarithmic=False) -> np.ndarray:
+        """Distribute equation samples evenly in the displayed X scale."""
+        if not np.isfinite(x_min) or not np.isfinite(x_max) or x_min >= x_max:
+            raise ValueError("Equation X min/max must be finite, with min smaller than max.")
+        count = max(50, int(samples))
+        if logarithmic:
+            if x_min <= 0:
+                raise ValueError("로그 X축에서 함수의 X min/max는 0보다 커야 합니다.")
+            return np.geomspace(x_min, x_max, count)
+        return np.linspace(x_min, x_max, count)
+
+    @staticmethod
     def _resolved_equation_x(target, item: dict[str, Any]) -> np.ndarray:
         current_min, current_max = target.get_xlim()
         x_min = current_min if item.get("x_min") is None else float(item["x_min"])
         x_max = current_max if item.get("x_max") is None else float(item["x_max"])
         if x_min >= x_max:
             raise ValueError("Equation X min must be smaller than X max.")
-        return np.linspace(x_min, x_max, max(50, int(item.get("samples", 600))))
+        return AreaExtendedGraphMaker._equation_x_samples(
+            x_min, x_max, item.get("samples", 600), target.get_xscale() == "log"
+        )
 
     @staticmethod
     def _finite_runs(mask: np.ndarray) -> list[np.ndarray]:
@@ -14526,7 +14668,7 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
         self._pending_extended_area_lines = []
         self._pending_extended_area_regions = []
         super().plot_graph()
-        if not self._captured_data_dict:
+        if not getattr(self, "_plot_succeeded", False):
             return
         try:
             count = self._draw_extended_areas()
@@ -14541,7 +14683,14 @@ class AreaExtendedGraphMaker(LineBarGraphMaker):
                     self._expand_canvas_to_fit_visible_artists()
             # Plot is manual: render only after the explicit Plot action.
             self.canvas.draw()
-            if count:
+            if not self._captured_data_dict:
+                point_count = sum(1 for item in self.point_settings if item.get("show", True))
+                line_count = sum(1 for item in self.area_lines if item.get("show", True))
+                region_count = sum(1 for item in self.area_regions if item.get("show", True))
+                self.status_label.setText(
+                    f"Plotted Elements: {point_count} point(s), {line_count} line(s), {region_count} region(s)"
+                )
+            elif count:
                 self.status_label.setText(self.status_label.text() + f", {count} extended area item(s)")
         except Exception as error:
             QMessageBox.critical(self, "Area plot error", str(error))
