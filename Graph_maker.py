@@ -1048,19 +1048,33 @@ class SeriesPaletteDialog(QtWidgets.QDialog):
 
 
 # =============================================================================
-# Excel 읽기 함수
+# Excel / CSV 읽기 함수
 # =============================================================================
 
 def get_sheet_names(file_name):
-    """Excel 파일의 시트 이름 목록을 반환한다."""
-    excel_file = pd.ExcelFile(file_name)
-    return excel_file.sheet_names
+    """Return worksheet names, or one virtual sheet for CSV."""
+    if Path(file_name).suffix.lower() == ".csv":
+        return ["CSV"]
+    with pd.ExcelFile(file_name) as excel_file:
+        return excel_file.sheet_names
+
+
+def read_table(file_name, sheet_name, header, **options):
+    """Read a worksheet or a comma-delimited CSV with the same header options."""
+    if Path(file_name).suffix.lower() == ".csv":
+        try:
+            return pd.read_csv(file_name, header=header, encoding="utf-8-sig",
+                               skip_blank_lines=False, **options)
+        except UnicodeDecodeError:
+            return pd.read_csv(file_name, header=header, encoding="cp949",
+                               skip_blank_lines=False, **options)
+    return pd.read_excel(file_name, sheet_name=sheet_name, header=header, **options)
 
 
 def get_headers(file_name, sheet_name, header_row):
     """지정한 행을 헤더로 사용하여 열 이름 목록을 반환한다."""
 
-    df = pd.read_excel(
+    df = read_table(
         file_name,
         sheet_name=sheet_name,
         header=header_row - 1,
@@ -1089,7 +1103,7 @@ def load_datasets(
     해당 Y 데이터의 원래 Excel 레이블을 그대로 사용한다.
     """
 
-    df = pd.read_excel(
+    df = read_table(
         file_name,
         sheet_name=sheet_name,
         header=header_row - 1,
@@ -1992,9 +2006,9 @@ class GraphMaker(QMainWindow):
         ):
             urls = event.mimeData().urls()
             path = Path(urls[0].toLocalFile()) if len(urls) == 1 and urls[0].isLocalFile() else None
-            if path is None or not path.is_file() or path.suffix.lower() not in {".xlsx", ".xls", ".cbj"}:
+            if path is None or not path.is_file() or path.suffix.lower() not in {".xlsx", ".xls", ".csv", ".cbj"}:
                 event.ignore()
-                self.status_label.setText("엑셀(.xlsx, .xls) 또는 .cbj 파일을 한 개씩 놓으세요.")
+                self.status_label.setText("Excel(.xlsx, .xls), CSV 또는 .cbj 파일을 한 개씩 놓으세요.")
                 return True
             if event.type() != QtCore.QEvent.Drop:
                 event.setDropAction(Qt.CopyAction)
@@ -2041,7 +2055,7 @@ class GraphMaker(QMainWindow):
         plot_button.setMinimumHeight(30)
         control_layout.addWidget(plot_button)
 
-        self.status_label = QLabel("Ready — Elements로 직접 그리거나 엑셀 / .cbj 파일 불러오기")
+        self.status_label = QLabel("Ready — Elements로 직접 그리거나 Excel / CSV / .cbj 파일 불러오기")
         control_layout.addWidget(self.status_label)
 
         splitter.addWidget(control_widget)
@@ -2050,7 +2064,7 @@ class GraphMaker(QMainWindow):
         # 공통 위젯 생성
         # ---------------------------------------------------------------------
         self.file_edit = QLineEdit()
-        self.file_edit.setPlaceholderText("Excel 파일 선택 (Elements만 사용하면 생략 가능)")
+        self.file_edit.setPlaceholderText("Excel / CSV 파일 선택 (Elements만 사용하면 생략 가능)")
 
         browse_button = QPushButton("Browse")
         browse_button.clicked.connect(self.select_file)
@@ -2394,7 +2408,7 @@ class GraphMaker(QMainWindow):
         title.setStyleSheet("font-weight: 600; font-size: 14px;")
         data_layout.addWidget(title)
 
-        data_layout.addWidget(QLabel("Excel file"))
+        data_layout.addWidget(QLabel("Data file"))
 
         file_layout = QHBoxLayout()
         file_layout.addWidget(self.file_edit, 1)
@@ -3703,8 +3717,8 @@ class GraphMaker(QMainWindow):
         project_layout.addWidget(self.open_project_button)
 
         project_note = QLabel(
-            "A .cbj project stores the Excel import path and the current graph/settings state. "
-            "The Excel workbook itself is not embedded."
+            "A .cbj project stores the data file path and the current graph/settings state. "
+            "The Excel or CSV data file is stored separately."
         )
         project_note.setWordWrap(True)
         project_note.setStyleSheet("color: #666666;")
@@ -4154,15 +4168,15 @@ class GraphMaker(QMainWindow):
 
         QMessageBox.warning(
             self,
-            "Excel file not found",
-            "The Excel workbook saved in this project could not be found.\n"
+            "Data file not found",
+            "The data file saved in this project could not be found.\n"
             "Select its current location to continue.",
         )
         file_name, _ = QFileDialog.getOpenFileName(
             self,
-            "Locate Excel file",
+            "Locate data file",
             str(Path(project_file).parent),
-            "Excel Files (*.xlsx *.xls)",
+            "Data Files (*.xlsx *.xls *.csv);;Excel Files (*.xlsx *.xls);;CSV Files (*.csv)",
         )
         return file_name
 
@@ -5055,15 +5069,15 @@ class GraphMaker(QMainWindow):
     def select_file(self):
         file_name, _ = QFileDialog.getOpenFileName(
             self,
-            "Excel 파일 선택",
+            "Excel / CSV 파일 선택",
             "",
-            "Excel Files (*.xlsx *.xls)",
+            "Data Files (*.xlsx *.xls *.csv);;Excel Files (*.xlsx *.xls);;CSV Files (*.csv)",
         )
         if file_name:
             self.load_excel_file(file_name)
 
     def load_excel_file(self, file_name):
-        """Use the same workbook loading flow for Browse and file drops."""
+        """Use the same data loading flow for Browse and file drops."""
         try:
             # Validate before changing the current data source.
             sheet_names = get_sheet_names(file_name)
@@ -5964,7 +5978,7 @@ class GraphMaker(QMainWindow):
         min_name = setting.get("min_data")
         max_name = setting.get("max_data")
 
-        df = pd.read_excel(
+        df = read_table(
             file_name,
             sheet_name=sheet_name,
             header=int(self.header_spin.value()) - 1,
@@ -7339,7 +7353,7 @@ class GraphMaker(QMainWindow):
 
         y_data,legend_labels=self.get_selected_y_data()
         if y_data:
-            if not file_name: self.show_error("Excel 파일을 선택하세요."); return
+            if not file_name: self.show_error("Excel 또는 CSV 파일을 선택하세요."); return
             if not sheet_name: self.show_error("시트를 선택하세요."); return
             if not x_data: self.show_error("X 데이터를 선택하세요."); return
 
@@ -9758,7 +9772,7 @@ class LineBarGraphMaker(base.GraphMaker):
         if not file_name or not sheet_name or not x_data or not hasattr(base, "pd"):
             return None
         try:
-            df = base.pd.read_excel(
+            df = read_table(
                 file_name,
                 sheet_name=sheet_name,
                 header=int(self.header_spin.value()) - 1,
@@ -9898,7 +9912,7 @@ class LineBarGraphMaker(base.GraphMaker):
         if not hasattr(base, "pd"):
             raise RuntimeError("Categorical X data requires pandas.")
         pd = base.pd
-        df = pd.read_excel(
+        df = read_table(
             file_name,
             sheet_name=sheet_name,
             header=int(header_row) - 1,
